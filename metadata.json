@@ -1,0 +1,6 @@
+{
+  "name": "ZYVALIN ECHOFORM",
+  "description": "The world's new living experiences platform by ZYVALIN. Don't just remember. Experience again.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
