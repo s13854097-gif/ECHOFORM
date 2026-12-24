@@ -1,2 +1,3 @@
 include ':app'
-rootProject.name = "ZYVALIN ECHOFORM"
+
+apply from: 'capacitor.settings.gradle'

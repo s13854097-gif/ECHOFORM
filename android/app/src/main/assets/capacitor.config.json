@@ -1,0 +1,8 @@
+{
+	"appId": "com.zyvalin.echoform",
+	"appName": "ZYVALIN ECHOFORM",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	}
+}
