@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { UserProfile } from '../types/echoform';
+import { FIREBASE_PROJECT_ID } from '../services/firebase';
 import {
   checkPasswordStrength,
   completeGoogleAccountSetup,
@@ -25,6 +26,8 @@ import {
   AlertCircle,
   CheckCircle2,
   KeyRound,
+  Loader2,
+  Copy,
 } from 'lucide-react';
 
 interface AuthGateProps {
@@ -51,26 +54,49 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsProviderSetup, setNeedsProviderSetup] = useState(false);
+  const [copiedConsoleUrl, setCopiedConsoleUrl] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [busyAction, setBusyAction] = useState<'email' | 'google' | null>(null);
   const [googlePendingEmail, setGooglePendingEmail] = useState(googleEmail);
+  const submitLockRef = useRef(false);
+
+  const submitting = busyAction !== null;
+  const firebaseAuthConsoleUrl = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`;
 
   const checks = checkPasswordStrength(password);
   const allPasswordRulesMet = checks.minLength && checks.hasUppercase && checks.hasSpecial;
   const previewHandle = normalizeUsername(username);
+  const confirmTouched = confirmPassword.length > 0;
+  const passwordsMatch = confirmTouched && password === confirmPassword;
 
   const switchMode = (nextMode: AuthMode) => {
+    if (submitLockRef.current) return;
     setMode(nextMode);
     setError(null);
+    setNeedsProviderSetup(false);
     setSuccessMsg(null);
     setPassword('');
     setConfirmPassword('');
   };
 
+  const handleCopyConsoleUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(firebaseAuthConsoleUrl);
+      setCopiedConsoleUrl(true);
+      window.setTimeout(() => setCopiedConsoleUrl(false), 2000);
+    } catch {
+      // Fallback ignored in restricted clipboard environments
+    }
+  };
+
   const handleGoogleSignIn = async () => {
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setError(null);
+    setNeedsProviderSetup(false);
     setSuccessMsg(null);
-    setSubmitting(true);
+    setBusyAction('google');
     try {
       const result = await signInWithGoogleAccount();
       if (!result.ok) {
@@ -86,11 +112,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       }
       onAuthenticated(result.profile, result.isAdmin);
     } finally {
-      setSubmitting(false);
+      submitLockRef.current = false;
+      setBusyAction(null);
     }
   };
 
   const handleCancelGoogleSetup = async () => {
+    if (submitLockRef.current) return;
     await signOutCloudAccount();
     setGooglePendingEmail('');
     switchMode('signin');
@@ -98,7 +126,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     setError(null);
+    setNeedsProviderSetup(false);
     setSuccessMsg(null);
 
     if (mode === 'signup') {
@@ -107,19 +137,28 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         return;
       }
       if (password !== confirmPassword) {
-        setError('Passwords do not match.');
+        setError('Passwords do not match. Please re-enter the same password.');
         return;
       }
-      setSubmitting(true);
+      submitLockRef.current = true;
+      setBusyAction('email');
       try {
-        const result = await registerCloudAccount({ realName, email, username, password });
+        const result = await registerCloudAccount({
+          realName,
+          email,
+          username,
+          password,
+          confirmPassword,
+        });
         if (!result.ok) {
           setError(result.error);
+          setNeedsProviderSetup(Boolean(result.needsProviderSetup));
           return;
         }
         onAuthenticated(result.profile, result.isAdmin);
       } finally {
-        setSubmitting(false);
+        submitLockRef.current = false;
+        setBusyAction(null);
       }
       return;
     }
@@ -129,16 +168,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         setError('Username is mandatory to sign in.');
         return;
       }
-      setSubmitting(true);
+      submitLockRef.current = true;
+      setBusyAction('email');
       try {
         const result = await signInCloudAccount({ username, email, password });
         if (!result.ok) {
           setError(result.error);
+          setNeedsProviderSetup(Boolean(result.needsProviderSetup));
           return;
         }
         onAuthenticated(result.profile, result.isAdmin);
       } finally {
-        setSubmitting(false);
+        submitLockRef.current = false;
+        setBusyAction(null);
       }
       return;
     }
@@ -148,24 +190,28 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         setError('Please enter your username first.');
         return;
       }
-      setSubmitting(true);
+      submitLockRef.current = true;
+      setBusyAction('email');
       try {
         const result = await requestPasswordReset({ username, email });
         if (!result.ok) {
           setError(result.error);
+          setNeedsProviderSetup(Boolean(result.needsProviderSetup));
           return;
         }
         setSuccessMsg(
           `A password recovery email has been sent to ${result.maskedEmail}. Check your inbox (and spam folder) to reset your password.`
         );
       } finally {
-        setSubmitting(false);
+        submitLockRef.current = false;
+        setBusyAction(null);
       }
       return;
     }
 
     if (mode === 'google_setup') {
-      setSubmitting(true);
+      submitLockRef.current = true;
+      setBusyAction('email');
       try {
         const result = await completeGoogleAccountSetup({ realName, username });
         if (!result.ok) {
@@ -174,7 +220,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         }
         onAuthenticated(result.profile, result.isAdmin);
       } finally {
-        setSubmitting(false);
+        submitLockRef.current = false;
+        setBusyAction(null);
       }
     }
   };
@@ -450,18 +497,69 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {confirmTouched && (
+                <p
+                  className={`mt-1.5 flex items-center gap-1.5 text-[11px] ${
+                    passwordsMatch ? 'text-emerald-400' : 'text-red-300'
+                  }`}
+                >
+                  {passwordsMatch ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Passwords match
+                    </>
+                  ) : (
+                    <>
+                      <X className="w-3.5 h-3.5" />
+                      Passwords do not match
+                    </>
+                  )}
+                </p>
+              )}
             </div>
           )}
 
           {error && (
-            <div className="flex items-start gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div
+              role="alert"
+              className={`p-3 rounded-xl border text-xs space-y-2.5 ${
+                needsProviderSetup
+                  ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                  : 'bg-red-500/10 border-red-500/30 text-red-300'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              {needsProviderSetup && (
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyConsoleUrl()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-[11px] font-semibold text-amber-100 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedConsoleUrl ? 'Link Copied' : 'Copy Firebase Console Link'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-60"
+                  >
+                    Use Google Sign-In
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
           {successMsg && (
-            <div className="flex items-start gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+            <div
+              role="status"
+              className="flex items-start gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300"
+            >
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{successMsg}</span>
             </div>
@@ -470,20 +568,35 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full mt-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-500 text-white text-sm font-semibold shadow-lg shadow-violet-600/30 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            className="w-full mt-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-500 text-white text-sm font-semibold shadow-lg shadow-violet-600/30 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <span>
-              {submitting
-                ? 'Please wait...'
-                : mode === 'signup'
-                ? 'Create Account & Enter'
-                : mode === 'signin'
-                ? 'Sign In'
-                : mode === 'forgot'
-                ? 'Send Password Reset Email'
-                : 'Complete Setup & Enter'}
-            </span>
-            <ArrowRight className="w-4 h-4" />
+            {busyAction === 'email' ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>
+                  {mode === 'signup'
+                    ? 'Creating account...'
+                    : mode === 'signin'
+                    ? 'Signing in...'
+                    : mode === 'forgot'
+                    ? 'Sending email...'
+                    : 'Saving profile...'}
+                </span>
+              </>
+            ) : (
+              <>
+                <span>
+                  {mode === 'signup'
+                    ? 'Create Account & Enter'
+                    : mode === 'signin'
+                    ? 'Sign In'
+                    : mode === 'forgot'
+                    ? 'Send Password Reset Email'
+                    : 'Complete Setup & Enter'}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
           </button>
 
           {mode === 'google_setup' && (
@@ -508,28 +621,37 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <button
               type="button"
               disabled={submitting}
-              onClick={handleGoogleSignIn}
-              className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
-                />
-              </svg>
-              <span>Continue with Google</span>
+              {busyAction === 'google' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Connecting to Google...</span>
+                </>
+              ) : (
+                <>
+                  <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                    />
+                  </svg>
+                  <span>Continue with Google</span>
+                </>
+              )}
             </button>
           </>
         )}

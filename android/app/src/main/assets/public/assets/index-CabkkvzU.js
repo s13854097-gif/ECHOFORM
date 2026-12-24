@@ -50277,6 +50277,7 @@ var app = initializeApp(firebase_applet_config_default);
 var auth = getAuth(app);
 var db = getFirestore(app, firebase_applet_config_default.firestoreDatabaseId);
 var googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: "select_account" });
 var FIREBASE_PROJECT_ID = firebase_applet_config_default.projectId;
 var OperationType = /* @__PURE__ */ function(OperationType) {
 	OperationType["CREATE"] = "create";
@@ -50316,6 +50317,18 @@ async function testConnection() {
 }
 testConnection();
 // src/services/auth.ts
+var manualAuthDepth = 0;
+function isManualAuthInProgress() {
+	return manualAuthDepth > 0;
+}
+async function runExclusiveAuth(fn) {
+	manualAuthDepth += 1;
+	try {
+		return await fn();
+	} finally {
+		manualAuthDepth = Math.max(0, manualAuthDepth - 1);
+	}
+}
 var DEFAULT_AVATAR = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=80";
 var DEFAULT_BIO = "Exploring and capturing living experiences on ZYVALIN ECHOFORM.";
 var USERNAME_REGEX = /^[a-z0-9._]+$/;
@@ -50362,24 +50375,88 @@ function maskEmail(email) {
 	if (local.length <= 2) return `${local[0] || "*"}***@${domain}`;
 	return `${local[0]}${"*".repeat(Math.min(4, local.length - 1))}${local[local.length - 1]}@${domain}`;
 }
+function extractFirebaseCode(error) {
+	if (typeof error === "object" && error !== null && "code" in error) return String(error.code || "");
+	return "";
+}
 function mapFirebaseAuthError(error) {
-	switch (typeof error === "object" && error !== null && "code" in error ? String(error.code) : "") {
-		case "auth/operation-not-allowed": return {
-			error: `Email/Password sign-in needs to be enabled in Firebase Console (Project: ${FIREBASE_PROJECT_ID} -> Authentication -> Sign-in method -> Email/Password). You can also use Continue with Google right away.`,
-			needsProviderSetup: true
+	const code = extractFirebaseCode(error);
+	switch (code) {
+		case "auth/operation-not-allowed":
+		case "auth/configuration-not-found": return {
+			code,
+			needsProviderSetup: true,
+			error: `Email/Password sign-in is currently disabled in Firebase Console for project "${FIREBASE_PROJECT_ID}". Enable it under Authentication → Sign-in method → Email/Password, or use Continue with Google instead.`
 		};
-		case "auth/email-already-in-use": return { error: "An account with that email address already exists. Please sign in instead." };
+		case "auth/email-already-in-use": return {
+			code,
+			error: "An account with this email address is already registered. Switch to Sign In or use Forgot password?."
+		};
+		case "auth/account-exists-with-different-credential": return {
+			code,
+			error: "This email is already linked to a different sign-in method (such as Google). Please sign in using that method."
+		};
 		case "auth/invalid-credential":
+		case "auth/invalid-login-credentials":
 		case "auth/wrong-password":
-		case "auth/user-not-found": return { error: "Invalid username, email, or password." };
-		case "auth/invalid-email": return { error: "Please enter a valid email address." };
-		case "auth/weak-password": return { error: "Password must be at least 8 characters with 1 capital letter and 1 special character." };
-		case "auth/too-many-requests": return { error: "Too many attempts. Please wait a few minutes and try again." };
-		case "auth/popup-closed-by-user": return { error: "Sign-in window was closed before completing." };
-		case "auth/network-request-failed": return { error: "Network error. Please check your internet connection and try again." };
+		case "auth/user-not-found": return {
+			code,
+			error: "Invalid email, username, or password. Please double-check your details and try again."
+		};
+		case "auth/invalid-email": return {
+			code,
+			error: "Please enter a valid email address."
+		};
+		case "auth/weak-password": return {
+			code,
+			error: "Password is too weak. Use at least 8 characters with 1 capital letter and 1 special character."
+		};
+		case "auth/user-disabled": return {
+			code,
+			error: "This account has been disabled. Please contact the administrator."
+		};
+		case "auth/too-many-requests": return {
+			code,
+			error: "Too many failed attempts. Please wait a few minutes and try again."
+		};
+		case "auth/popup-closed-by-user":
+		case "auth/cancelled-popup-request": return {
+			code,
+			error: "Google Sign-In was cancelled before completing."
+		};
+		case "auth/popup-blocked": return {
+			code,
+			error: "The sign-in popup was blocked by your browser. Allow popups for this site and try again."
+		};
+		case "auth/unauthorized-domain": return {
+			code,
+			error: `This domain is not authorized for Google Sign-In in Firebase Console (Project: ${FIREBASE_PROJECT_ID} → Authentication → Settings → Authorized domains).`
+		};
+		case "auth/network-request-failed": return {
+			code,
+			error: "Network error. Please check your internet connection and try again."
+		};
+		case "permission-denied": return {
+			code,
+			error: "Account access was denied by database rules. Please verify your session and try again."
+		};
+		case "unavailable": return {
+			code,
+			error: "Cloud database is temporarily unreachable. Check your internet connection and retry."
+		};
 		default:
-			if (error instanceof Error && error.message.includes("permission")) return { error: "Account permission error. Please verify your session and try again." };
-			return { error: error instanceof Error ? error.message : "Authentication failed. Please try again." };
+			if (error instanceof Error) {
+				const msg = error.message || "";
+				if (msg.startsWith("{") && msg.includes("operationType")) {
+					if (msg.includes("permission") || msg.includes("PERMISSION_DENIED")) return { error: "Account permission error. Please verify your session and try again." };
+					if (msg.includes("offline") || msg.includes("unavailable")) return { error: "Network error while reaching the account database. Please try again." };
+					return { error: "Could not complete your account request right now. Please try again." };
+				}
+				if (msg.toLowerCase().includes("network") || msg.toLowerCase().includes("offline")) return { error: "Network error. Please check your internet connection and try again." };
+				if (msg.toLowerCase().includes("permission")) return { error: "Account permission error. Please verify your session and try again." };
+				return { error: msg || "Authentication failed. Please try again." };
+			}
+			return { error: "Authentication failed. Please try again." };
 	}
 }
 function toSafeAvatar(url) {
@@ -50493,6 +50570,10 @@ async function registerCloudAccount(input) {
 		ok: false,
 		error: passwordErr
 	};
+	if (input.confirmPassword !== void 0 && input.password !== input.confirmPassword) return {
+		ok: false,
+		error: "Passwords do not match. Please re-enter the same password."
+	};
 	const realName = input.realName.trim();
 	const email = normalizeEmail(input.email);
 	const username = normalizeUsername(input.username);
@@ -50500,48 +50581,50 @@ async function registerCloudAccount(input) {
 		ok: false,
 		error: "Choose a username different from your real name so your real name stays hidden."
 	};
-	try {
-		if (!await checkUsernameAvailable(username)) return {
-			ok: false,
-			error: "That username is already taken. Please choose another."
-		};
-	} catch {
-		return {
-			ok: false,
-			error: "Could not verify username availability right now. Please try again."
-		};
-	}
-	let createdUser = null;
-	try {
-		const cred = await createUserWithEmailAndPassword(auth, email, input.password);
-		createdUser = cred.user;
-		const profile = await writeNewAccountDocs({
-			user: cred.user,
-			realName,
-			email,
-			username,
-			photoURL: cred.user.photoURL
-		});
-		sendEmailVerification(cred.user).catch(() => {});
-		return {
-			ok: true,
-			profile,
-			isAdmin: await isCurrentUserAdmin(cred.user)
-		};
-	} catch (error) {
-		if (createdUser) await deleteUser(createdUser).catch(() => signOut(auth).catch(() => {}));
-		return {
-			ok: false,
-			...mapFirebaseAuthError(error)
-		};
-	}
+	return runExclusiveAuth(async () => {
+		try {
+			if (!await checkUsernameAvailable(username)) return {
+				ok: false,
+				error: "That username is already taken. Please choose another."
+			};
+		} catch (error) {
+			return {
+				ok: false,
+				...mapFirebaseAuthError(error)
+			};
+		}
+		let createdUser = null;
+		try {
+			const cred = await createUserWithEmailAndPassword(auth, email, input.password);
+			createdUser = cred.user;
+			const profile = await writeNewAccountDocs({
+				user: cred.user,
+				realName,
+				email,
+				username,
+				photoURL: cred.user.photoURL
+			});
+			sendEmailVerification(cred.user).catch(() => {});
+			return {
+				ok: true,
+				profile,
+				isAdmin: await isCurrentUserAdmin(cred.user)
+			};
+		} catch (error) {
+			if (createdUser) await deleteUser(createdUser).catch(() => signOut(auth).catch(() => {}));
+			return {
+				ok: false,
+				...mapFirebaseAuthError(error)
+			};
+		}
+	});
 }
 async function signInCloudAccount(input) {
-	const usernameErr = validateUsername(input.username);
 	if (!input.username.trim()) return {
 		ok: false,
 		error: "Username is mandatory to sign in."
 	};
+	const usernameErr = validateUsername(input.username);
 	if (usernameErr) return {
 		ok: false,
 		error: usernameErr
@@ -50557,76 +50640,80 @@ async function signInCloudAccount(input) {
 	};
 	const username = normalizeUsername(input.username);
 	const email = normalizeEmail(input.email);
-	try {
-		const cred = await signInWithEmailAndPassword(auth, email, input.password);
-		const userPath = `users/${cred.user.uid}`;
-		let userSnap;
+	return runExclusiveAuth(async () => {
 		try {
-			userSnap = await getDoc(Ye(db, "users", cred.user.uid));
-		} catch (error) {
-			await signOut(auth).catch(() => {});
-			handleFirestoreError(error, OperationType.GET, userPath);
-		}
-		if (!userSnap.exists()) {
-			await signOut(auth).catch(() => {});
-			return {
-				ok: false,
-				error: "Account profile not found. Please create an account first."
-			};
-		}
-		const data = userSnap.data();
-		if (normalizeUsername(String(data.username || "")) !== username) {
-			await signOut(auth).catch(() => {});
-			return {
-				ok: false,
-				error: "The entered username does not match this account."
-			};
-		}
-		const admin = await isCurrentUserAdmin(cred.user);
-		return {
-			ok: true,
-			profile: docToPublicProfile(data),
-			isAdmin: admin
-		};
-	} catch (error) {
-		return {
-			ok: false,
-			...mapFirebaseAuthError(error)
-		};
-	}
-}
-async function signInWithGoogleAccount() {
-	try {
-		const cred = await signInWithPopup(auth, googleProvider);
-		const userPath = `users/${cred.user.uid}`;
-		let userSnap;
-		try {
-			userSnap = await getDoc(Ye(db, "users", cred.user.uid));
-		} catch (error) {
-			handleFirestoreError(error, OperationType.GET, userPath);
-		}
-		if (userSnap.exists()) {
+			const cred = await signInWithEmailAndPassword(auth, email, input.password);
+			const userPath = `users/${cred.user.uid}`;
+			let userSnap;
+			try {
+				userSnap = await getDoc(Ye(db, "users", cred.user.uid));
+			} catch (error) {
+				await signOut(auth).catch(() => {});
+				handleFirestoreError(error, OperationType.GET, userPath);
+			}
+			if (!userSnap.exists()) {
+				await signOut(auth).catch(() => {});
+				return {
+					ok: false,
+					error: "Account profile not found. Please create an account first."
+				};
+			}
+			const data = userSnap.data();
+			if (normalizeUsername(String(data.username || "")) !== username) {
+				await signOut(auth).catch(() => {});
+				return {
+					ok: false,
+					error: "The entered username does not match this account."
+				};
+			}
 			const admin = await isCurrentUserAdmin(cred.user);
 			return {
 				ok: true,
-				needsProfileSetup: false,
-				profile: docToPublicProfile(userSnap.data()),
+				profile: docToPublicProfile(data),
 				isAdmin: admin
 			};
+		} catch (error) {
+			return {
+				ok: false,
+				...mapFirebaseAuthError(error)
+			};
 		}
-		return {
-			ok: true,
-			needsProfileSetup: true,
-			suggestedName: cred.user.displayName || "",
-			email: cred.user.email || "",
-			photoURL: cred.user.photoURL || DEFAULT_AVATAR
-		};
-	} catch (error) {
-		return {
-			ok: false,
-			...mapFirebaseAuthError(error)
-		};
-	}
+	});
+}
+async function signInWithGoogleAccount() {
+	return runExclusiveAuth(async () => {
+		try {
+			const cred = await signInWithPopup(auth, googleProvider);
+			const userPath = `users/${cred.user.uid}`;
+			let userSnap;
+			try {
+				userSnap = await getDoc(Ye(db, "users", cred.user.uid));
+			} catch (error) {
+				handleFirestoreError(error, OperationType.GET, userPath);
+			}
+			if (userSnap.exists()) {
+				const admin = await isCurrentUserAdmin(cred.user);
+				return {
+					ok: true,
+					needsProfileSetup: false,
+					profile: docToPublicProfile(userSnap.data()),
+					isAdmin: admin
+				};
+			}
+			return {
+				ok: true,
+				needsProfileSetup: true,
+				suggestedName: cred.user.displayName || "",
+				email: cred.user.email || "",
+				photoURL: cred.user.photoURL || DEFAULT_AVATAR
+			};
+		} catch (error) {
+			return {
+				ok: false,
+				...mapFirebaseAuthError(error)
+			};
+		}
+	});
 }
 async function completeGoogleAccountSetup(input) {
 	const user = auth.currentUser;
@@ -50634,6 +50721,7 @@ async function completeGoogleAccountSetup(input) {
 		ok: false,
 		error: "No active Google sign-in session found. Please try again."
 	};
+	const email = user.email;
 	const realNameErr = validateRealName(input.realName);
 	if (realNameErr) return {
 		ok: false,
@@ -50650,28 +50738,30 @@ async function completeGoogleAccountSetup(input) {
 		ok: false,
 		error: "Choose a username different from your real name so your real name stays hidden."
 	};
-	try {
-		if (!await checkUsernameAvailable(username)) return {
-			ok: false,
-			error: "That username is already taken. Please choose another."
-		};
-		return {
-			ok: true,
-			profile: await writeNewAccountDocs({
-				user,
-				realName,
-				email: user.email,
-				username,
-				photoURL: user.photoURL
-			}),
-			isAdmin: await isCurrentUserAdmin(user)
-		};
-	} catch (error) {
-		return {
-			ok: false,
-			...mapFirebaseAuthError(error)
-		};
-	}
+	return runExclusiveAuth(async () => {
+		try {
+			if (!await checkUsernameAvailable(username)) return {
+				ok: false,
+				error: "That username is already taken. Please choose another."
+			};
+			return {
+				ok: true,
+				profile: await writeNewAccountDocs({
+					user,
+					realName,
+					email,
+					username,
+					photoURL: user.photoURL
+				}),
+				isAdmin: await isCurrentUserAdmin(user)
+			};
+		} catch (error) {
+			return {
+				ok: false,
+				...mapFirebaseAuthError(error)
+			};
+		}
+	});
 }
 async function requestPasswordReset(input) {
 	if (!input.username.trim()) return {
@@ -50745,11 +50835,15 @@ async function loadActiveSessionProfile(user) {
 	const path = `users/${user.uid}`;
 	try {
 		const snap = await getDoc(Ye(db, "users", user.uid));
-		if (!snap.exists()) return {
-			status: "needs_setup",
-			suggestedName: user.displayName || "",
-			email: user.email || ""
-		};
+		if (!snap.exists()) {
+			const isGoogleUser = user.providerData.some((p) => p.providerId === "google.com");
+			return {
+				status: "needs_setup",
+				suggestedName: user.displayName || "",
+				email: user.email || "",
+				isGoogleUser
+			};
+		}
 		const admin = await isCurrentUserAdmin(user);
 		return {
 			status: "authenticated",
@@ -51163,6 +51257,24 @@ var Compass = createLucideIcon("compass", [["path", {
 	cy: "12",
 	r: "10",
 	key: "1mglay"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Copy = createLucideIcon("copy", [["rect", {
+	width: "14",
+	height: "14",
+	x: "8",
+	y: "8",
+	rx: "2",
+	ry: "2",
+	key: "17jyea"
+}], ["path", {
+	d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+	key: "zix9uf"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -51973,23 +52085,42 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 	const [showPassword, setShowPassword] = import_react.useState(false);
 	const [showConfirm, setShowConfirm] = import_react.useState(false);
 	const [error, setError] = import_react.useState(null);
+	const [needsProviderSetup, setNeedsProviderSetup] = import_react.useState(false);
+	const [copiedConsoleUrl, setCopiedConsoleUrl] = import_react.useState(false);
 	const [successMsg, setSuccessMsg] = import_react.useState(null);
-	const [submitting, setSubmitting] = import_react.useState(false);
+	const [busyAction, setBusyAction] = import_react.useState(null);
 	const [googlePendingEmail, setGooglePendingEmail] = import_react.useState(googleEmail);
+	const submitLockRef = import_react.useRef(false);
+	const submitting = busyAction !== null;
+	const firebaseAuthConsoleUrl = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`;
 	const checks = checkPasswordStrength(password);
 	const allPasswordRulesMet = checks.minLength && checks.hasUppercase && checks.hasSpecial;
 	const previewHandle = normalizeUsername(username);
+	const confirmTouched = confirmPassword.length > 0;
+	const passwordsMatch = confirmTouched && password === confirmPassword;
 	const switchMode = (nextMode) => {
+		if (submitLockRef.current) return;
 		setMode(nextMode);
 		setError(null);
+		setNeedsProviderSetup(false);
 		setSuccessMsg(null);
 		setPassword("");
 		setConfirmPassword("");
 	};
+	const handleCopyConsoleUrl = async () => {
+		try {
+			await navigator.clipboard.writeText(firebaseAuthConsoleUrl);
+			setCopiedConsoleUrl(true);
+			window.setTimeout(() => setCopiedConsoleUrl(false), 2e3);
+		} catch {}
+	};
 	const handleGoogleSignIn = async () => {
+		if (submitLockRef.current) return;
+		submitLockRef.current = true;
 		setError(null);
+		setNeedsProviderSetup(false);
 		setSuccessMsg(null);
-		setSubmitting(true);
+		setBusyAction("google");
 		try {
 			const result = await signInWithGoogleAccount();
 			if (!result.ok) {
@@ -52005,17 +52136,21 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 			}
 			onAuthenticated(result.profile, result.isAdmin);
 		} finally {
-			setSubmitting(false);
+			submitLockRef.current = false;
+			setBusyAction(null);
 		}
 	};
 	const handleCancelGoogleSetup = async () => {
+		if (submitLockRef.current) return;
 		await signOutCloudAccount();
 		setGooglePendingEmail("");
 		switchMode("signin");
 	};
 	const handleSubmit = async (e) => {
 		e.preventDefault();
+		if (submitLockRef.current) return;
 		setError(null);
+		setNeedsProviderSetup(false);
 		setSuccessMsg(null);
 		if (mode === "signup") {
 			if (!allPasswordRulesMet) {
@@ -52023,24 +52158,28 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 				return;
 			}
 			if (password !== confirmPassword) {
-				setError("Passwords do not match.");
+				setError("Passwords do not match. Please re-enter the same password.");
 				return;
 			}
-			setSubmitting(true);
+			submitLockRef.current = true;
+			setBusyAction("email");
 			try {
 				const result = await registerCloudAccount({
 					realName,
 					email,
 					username,
-					password
+					password,
+					confirmPassword
 				});
 				if (!result.ok) {
 					setError(result.error);
+					setNeedsProviderSetup(Boolean(result.needsProviderSetup));
 					return;
 				}
 				onAuthenticated(result.profile, result.isAdmin);
 			} finally {
-				setSubmitting(false);
+				submitLockRef.current = false;
+				setBusyAction(null);
 			}
 			return;
 		}
@@ -52049,7 +52188,8 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 				setError("Username is mandatory to sign in.");
 				return;
 			}
-			setSubmitting(true);
+			submitLockRef.current = true;
+			setBusyAction("email");
 			try {
 				const result = await signInCloudAccount({
 					username,
@@ -52058,11 +52198,13 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 				});
 				if (!result.ok) {
 					setError(result.error);
+					setNeedsProviderSetup(Boolean(result.needsProviderSetup));
 					return;
 				}
 				onAuthenticated(result.profile, result.isAdmin);
 			} finally {
-				setSubmitting(false);
+				submitLockRef.current = false;
+				setBusyAction(null);
 			}
 			return;
 		}
@@ -52071,7 +52213,8 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 				setError("Please enter your username first.");
 				return;
 			}
-			setSubmitting(true);
+			submitLockRef.current = true;
+			setBusyAction("email");
 			try {
 				const result = await requestPasswordReset({
 					username,
@@ -52079,16 +52222,19 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 				});
 				if (!result.ok) {
 					setError(result.error);
+					setNeedsProviderSetup(Boolean(result.needsProviderSetup));
 					return;
 				}
 				setSuccessMsg(`A password recovery email has been sent to ${result.maskedEmail}. Check your inbox (and spam folder) to reset your password.`);
 			} finally {
-				setSubmitting(false);
+				submitLockRef.current = false;
+				setBusyAction(null);
 			}
 			return;
 		}
 		if (mode === "google_setup") {
-			setSubmitting(true);
+			submitLockRef.current = true;
+			setBusyAction("email");
 			try {
 				const result = await completeGoogleAccountSetup({
 					realName,
@@ -52100,7 +52246,8 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 				}
 				onAuthenticated(result.profile, result.isAdmin);
 			} finally {
-				setSubmitting(false);
+				submitLockRef.current = false;
+				setBusyAction(null);
 			}
 		}
 	};
@@ -52319,46 +52466,72 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 								]
 							})
 						] }),
-						mode === "signup" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
-							htmlFor: "auth-confirm",
-							className: "block text-xs font-medium text-zinc-200 mb-1.5",
-							children: "Confirm Password *"
-						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "relative",
-							children: [
-								/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" }),
-								/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-									id: "auth-confirm",
-									type: showConfirm ? "text" : "password",
-									autoComplete: "new-password",
-									required: true,
-									value: confirmPassword,
-									onChange: (e) => setConfirmPassword(e.target.value),
-									placeholder: "Re-enter your password",
-									className: "w-full bg-black/60 border border-white/15 rounded-xl pl-10 pr-10 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-violet-500"
-								}),
-								/* @__PURE__ */ import_jsx_runtime.jsx("button", {
-									type: "button",
-									onClick: () => setShowConfirm((v) => !v),
-									className: "absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer",
-									"aria-label": showConfirm ? "Hide confirm password" : "Show confirm password",
-									children: showConfirm ? /* @__PURE__ */ import_jsx_runtime.jsx(EyeOff, { className: "w-4 h-4" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Eye, { className: "w-4 h-4" })
-								})
-							]
-						})] }),
+						mode === "signup" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
+							/* @__PURE__ */ import_jsx_runtime.jsx("label", {
+								htmlFor: "auth-confirm",
+								className: "block text-xs font-medium text-zinc-200 mb-1.5",
+								children: "Confirm Password *"
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "relative",
+								children: [
+									/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" }),
+									/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+										id: "auth-confirm",
+										type: showConfirm ? "text" : "password",
+										autoComplete: "new-password",
+										required: true,
+										value: confirmPassword,
+										onChange: (e) => setConfirmPassword(e.target.value),
+										placeholder: "Re-enter your password",
+										className: "w-full bg-black/60 border border-white/15 rounded-xl pl-10 pr-10 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-violet-500"
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "button",
+										onClick: () => setShowConfirm((v) => !v),
+										className: "absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer",
+										"aria-label": showConfirm ? "Hide confirm password" : "Show confirm password",
+										children: showConfirm ? /* @__PURE__ */ import_jsx_runtime.jsx(EyeOff, { className: "w-4 h-4" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Eye, { className: "w-4 h-4" })
+									})
+								]
+							}),
+							confirmTouched && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `mt-1.5 flex items-center gap-1.5 text-[11px] ${passwordsMatch ? "text-emerald-400" : "text-red-300"}`,
+								children: passwordsMatch ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "w-3.5 h-3.5" }), "Passwords match"] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(X, { className: "w-3.5 h-3.5" }), "Passwords do not match"] })
+							})
+						] }),
 						error && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "flex items-start gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx(CircleAlert, { className: "w-4 h-4 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: error })]
+							role: "alert",
+							className: `p-3 rounded-xl border text-xs space-y-2.5 ${needsProviderSetup ? "bg-amber-500/10 border-amber-500/35 text-amber-200" : "bg-red-500/10 border-red-500/30 text-red-300"}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex items-start gap-2",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx(CircleAlert, { className: "w-4 h-4 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: error })]
+							}), needsProviderSetup && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex flex-wrap items-center gap-2 pl-6",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+									type: "button",
+									onClick: () => void handleCopyConsoleUrl(),
+									className: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-[11px] font-semibold text-amber-100 cursor-pointer",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "w-3 h-3" }), copiedConsoleUrl ? "Link Copied" : "Copy Firebase Console Link"]
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									disabled: submitting,
+									onClick: () => void handleGoogleSignIn(),
+									className: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-60",
+									children: "Use Google Sign-In"
+								})]
+							})]
 						}),
 						successMsg && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							role: "status",
 							className: "flex items-start gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx(CircleCheck, { className: "w-4 h-4 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: successMsg })]
 						}),
-						/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+						/* @__PURE__ */ import_jsx_runtime.jsx("button", {
 							type: "submit",
 							disabled: submitting,
-							className: "w-full mt-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-500 text-white text-sm font-semibold shadow-lg shadow-violet-600/30 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: submitting ? "Please wait..." : mode === "signup" ? "Create Account & Enter" : mode === "signin" ? "Sign In" : mode === "forgot" ? "Send Password Reset Email" : "Complete Setup & Enter" }), /* @__PURE__ */ import_jsx_runtime.jsx(ArrowRight, { className: "w-4 h-4" })]
+							className: "w-full mt-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-500 text-white text-sm font-semibold shadow-lg shadow-violet-600/30 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed",
+							children: busyAction === "email" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(LoaderCircle, { className: "w-4 h-4 animate-spin" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: mode === "signup" ? "Creating account..." : mode === "signin" ? "Signing in..." : mode === "forgot" ? "Sending email..." : "Saving profile..." })] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: mode === "signup" ? "Create Account & Enter" : mode === "signin" ? "Sign In" : mode === "forgot" ? "Send Password Reset Email" : "Complete Setup & Enter" }), /* @__PURE__ */ import_jsx_runtime.jsx(ArrowRight, { className: "w-4 h-4" })] })
 						}),
 						mode === "google_setup" && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 							type: "button",
@@ -52378,12 +52551,12 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsx("div", { className: "flex-1 h-px bg-white/10" })
 					]
-				}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+				}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 					type: "button",
 					disabled: submitting,
-					onClick: handleGoogleSignIn,
-					className: "w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60",
-					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("svg", {
+					onClick: () => void handleGoogleSignIn(),
+					className: "w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed",
+					children: busyAction === "google" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(LoaderCircle, { className: "w-4 h-4 animate-spin" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Connecting to Google..." })] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsxs("svg", {
 						className: "w-4 h-4",
 						viewBox: "0 0 24 24",
 						"aria-hidden": "true",
@@ -52405,7 +52578,7 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 								d: "M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
 							})
 						]
-					}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Continue with Google" })]
+					}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Continue with Google" })] })
 				})] }),
 				/* @__PURE__ */ import_jsx_runtime.jsx("p", {
 					className: "text-[11px] text-center text-zinc-500 mt-5",
@@ -55564,6 +55737,7 @@ function App() {
 	}, []);
 	import_react.useEffect(() => {
 		const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+			if (isManualAuthInProgress()) return;
 			if (!firebaseUser) {
 				setUserProfile(null);
 				setIsAdmin(false);
@@ -55573,17 +55747,22 @@ function App() {
 			}
 			try {
 				const res = await loadActiveSessionProfile(firebaseUser);
+				if (isManualAuthInProgress()) return;
 				if (res.status === "authenticated") {
 					setUserProfile(res.profile);
 					setIsAdmin(res.isAdmin);
 					setGoogleSetup(null);
-				} else if (res.status === "needs_setup") {
+				} else if (res.status === "needs_setup" && res.isGoogleUser) {
 					setUserProfile(null);
 					setIsAdmin(false);
 					setGoogleSetup({
 						suggestedName: res.suggestedName,
 						email: res.email
 					});
+				} else {
+					setUserProfile(null);
+					setIsAdmin(false);
+					setGoogleSetup(null);
 				}
 			} catch {
 				setUserProfile(null);

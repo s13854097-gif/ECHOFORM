@@ -50,8 +50,24 @@ export type AuthSuccess = {
 export type AuthFailure = {
   ok: false;
   error: string;
+  code?: string;
   needsProviderSetup?: boolean;
 };
+
+let manualAuthDepth = 0;
+
+export function isManualAuthInProgress(): boolean {
+  return manualAuthDepth > 0;
+}
+
+async function runExclusiveAuth<T>(fn: () => Promise<T>): Promise<T> {
+  manualAuthDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    manualAuthDepth = Math.max(0, manualAuthDepth - 1);
+  }
+}
 
 const DEFAULT_AVATAR =
   'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=80';
@@ -124,41 +140,120 @@ export function maskEmail(email: string): string {
   return `${local[0]}${'*'.repeat(Math.min(4, local.length - 1))}${local[local.length - 1]}@${domain}`;
 }
 
-function mapFirebaseAuthError(error: unknown): { error: string; needsProviderSetup?: boolean } {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code)
-      : '';
+function extractFirebaseCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return String((error as { code?: unknown }).code || '');
+  }
+  return '';
+}
+
+function mapFirebaseAuthError(error: unknown): {
+  error: string;
+  code?: string;
+  needsProviderSetup?: boolean;
+} {
+  const code = extractFirebaseCode(error);
 
   switch (code) {
     case 'auth/operation-not-allowed':
+    case 'auth/configuration-not-found':
       return {
-        error: `Email/Password sign-in needs to be enabled in Firebase Console (Project: ${FIREBASE_PROJECT_ID} -> Authentication -> Sign-in method -> Email/Password). You can also use Continue with Google right away.`,
+        code,
         needsProviderSetup: true,
+        error: `Email/Password sign-in is currently disabled in Firebase Console for project "${FIREBASE_PROJECT_ID}". Enable it under Authentication → Sign-in method → Email/Password, or use Continue with Google instead.`,
       };
     case 'auth/email-already-in-use':
-      return { error: 'An account with that email address already exists. Please sign in instead.' };
+      return {
+        code,
+        error: 'An account with this email address is already registered. Switch to Sign In or use Forgot password?.',
+      };
+    case 'auth/account-exists-with-different-credential':
+      return {
+        code,
+        error: 'This email is already linked to a different sign-in method (such as Google). Please sign in using that method.',
+      };
     case 'auth/invalid-credential':
+    case 'auth/invalid-login-credentials':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return { error: 'Invalid username, email, or password.' };
-    case 'auth/invalid-email':
-      return { error: 'Please enter a valid email address.' };
-    case 'auth/weak-password':
-      return { error: 'Password must be at least 8 characters with 1 capital letter and 1 special character.' };
-    case 'auth/too-many-requests':
-      return { error: 'Too many attempts. Please wait a few minutes and try again.' };
-    case 'auth/popup-closed-by-user':
-      return { error: 'Sign-in window was closed before completing.' };
-    case 'auth/network-request-failed':
-      return { error: 'Network error. Please check your internet connection and try again.' };
-    default:
-      if (error instanceof Error && error.message.includes('permission')) {
-        return { error: 'Account permission error. Please verify your session and try again.' };
-      }
       return {
-        error: error instanceof Error ? error.message : 'Authentication failed. Please try again.',
+        code,
+        error: 'Invalid email, username, or password. Please double-check your details and try again.',
       };
+    case 'auth/invalid-email':
+      return {
+        code,
+        error: 'Please enter a valid email address.',
+      };
+    case 'auth/weak-password':
+      return {
+        code,
+        error: 'Password is too weak. Use at least 8 characters with 1 capital letter and 1 special character.',
+      };
+    case 'auth/user-disabled':
+      return {
+        code,
+        error: 'This account has been disabled. Please contact the administrator.',
+      };
+    case 'auth/too-many-requests':
+      return {
+        code,
+        error: 'Too many failed attempts. Please wait a few minutes and try again.',
+      };
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return {
+        code,
+        error: 'Google Sign-In was cancelled before completing.',
+      };
+    case 'auth/popup-blocked':
+      return {
+        code,
+        error: 'The sign-in popup was blocked by your browser. Allow popups for this site and try again.',
+      };
+    case 'auth/unauthorized-domain':
+      return {
+        code,
+        error: `This domain is not authorized for Google Sign-In in Firebase Console (Project: ${FIREBASE_PROJECT_ID} → Authentication → Settings → Authorized domains).`,
+      };
+    case 'auth/network-request-failed':
+      return {
+        code,
+        error: 'Network error. Please check your internet connection and try again.',
+      };
+    case 'permission-denied':
+      return {
+        code,
+        error: 'Account access was denied by database rules. Please verify your session and try again.',
+      };
+    case 'unavailable':
+      return {
+        code,
+        error: 'Cloud database is temporarily unreachable. Check your internet connection and retry.',
+      };
+    default: {
+      if (error instanceof Error) {
+        const msg = error.message || '';
+        // Never surface raw Firestore JSON error dumps or stack traces to end users.
+        if (msg.startsWith('{') && msg.includes('operationType')) {
+          if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+            return { error: 'Account permission error. Please verify your session and try again.' };
+          }
+          if (msg.includes('offline') || msg.includes('unavailable')) {
+            return { error: 'Network error while reaching the account database. Please try again.' };
+          }
+          return { error: 'Could not complete your account request right now. Please try again.' };
+        }
+        if (msg.toLowerCase().includes('network') || msg.toLowerCase().includes('offline')) {
+          return { error: 'Network error. Please check your internet connection and try again.' };
+        }
+        if (msg.toLowerCase().includes('permission')) {
+          return { error: 'Account permission error. Please verify your session and try again.' };
+        }
+        return { error: msg || 'Authentication failed. Please try again.' };
+      }
+      return { error: 'Authentication failed. Please try again.' };
+    }
   }
 }
 
@@ -279,6 +374,7 @@ export async function registerCloudAccount(input: {
   email: string;
   username: string;
   password: string;
+  confirmPassword?: string;
 }): Promise<AuthSuccess | AuthFailure> {
   const realNameErr = validateRealName(input.realName);
   if (realNameErr) return { ok: false, error: realNameErr };
@@ -292,6 +388,10 @@ export async function registerCloudAccount(input: {
   const passwordErr = validatePassword(input.password);
   if (passwordErr) return { ok: false, error: passwordErr };
 
+  if (input.confirmPassword !== undefined && input.password !== input.confirmPassword) {
+    return { ok: false, error: 'Passwords do not match. Please re-enter the same password.' };
+  }
+
   const realName = input.realName.trim();
   const email = normalizeEmail(input.email);
   const username = normalizeUsername(input.username);
@@ -303,40 +403,42 @@ export async function registerCloudAccount(input: {
     };
   }
 
-  try {
-    const available = await checkUsernameAvailable(username);
-    if (!available) {
-      return { ok: false, error: 'That username is already taken. Please choose another.' };
+  return runExclusiveAuth(async () => {
+    try {
+      const available = await checkUsernameAvailable(username);
+      if (!available) {
+        return { ok: false, error: 'That username is already taken. Please choose another.' };
+      }
+    } catch (error) {
+      return { ok: false, ...mapFirebaseAuthError(error) };
     }
-  } catch {
-    return { ok: false, error: 'Could not verify username availability right now. Please try again.' };
-  }
 
-  let createdUser: User | null = null;
-  try {
-    const cred = await createUserWithEmailAndPassword(auth, email, input.password);
-    createdUser = cred.user;
+    let createdUser: User | null = null;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, input.password);
+      createdUser = cred.user;
 
-    const profile = await writeNewAccountDocs({
-      user: cred.user,
-      realName,
-      email,
-      username,
-      photoURL: cred.user.photoURL,
-    });
+      const profile = await writeNewAccountDocs({
+        user: cred.user,
+        realName,
+        email,
+        username,
+        photoURL: cred.user.photoURL,
+      });
 
-    // Best-effort verification email so the user can verify their registered email address.
-    sendEmailVerification(cred.user).catch(() => {});
+      // Best-effort verification email so the user can verify their registered email address.
+      sendEmailVerification(cred.user).catch(() => {});
 
-    const admin = await isCurrentUserAdmin(cred.user);
-    return { ok: true, profile, isAdmin: admin };
-  } catch (error) {
-    if (createdUser) {
-      // Roll back the orphaned Firebase Auth user if Firestore batch failed (e.g., username collision).
-      await deleteUser(createdUser).catch(() => signOut(auth).catch(() => {}));
+      const admin = await isCurrentUserAdmin(cred.user);
+      return { ok: true, profile, isAdmin: admin };
+    } catch (error) {
+      if (createdUser) {
+        // Roll back the orphaned Firebase Auth user if Firestore batch failed (e.g., username collision).
+        await deleteUser(createdUser).catch(() => signOut(auth).catch(() => {}));
+      }
+      return { ok: false, ...mapFirebaseAuthError(error) };
     }
-    return { ok: false, ...mapFirebaseAuthError(error) };
-  }
+  });
 }
 
 export async function signInCloudAccount(input: {
@@ -344,10 +446,10 @@ export async function signInCloudAccount(input: {
   email: string;
   password: string;
 }): Promise<AuthSuccess | AuthFailure> {
-  const usernameErr = validateUsername(input.username);
   if (!input.username.trim()) {
     return { ok: false, error: 'Username is mandatory to sign in.' };
   }
+  const usernameErr = validateUsername(input.username);
   if (usernameErr) {
     return { ok: false, error: usernameErr };
   }
@@ -362,34 +464,36 @@ export async function signInCloudAccount(input: {
   const username = normalizeUsername(input.username);
   const email = normalizeEmail(input.email);
 
-  try {
-    const cred = await signInWithEmailAndPassword(auth, email, input.password);
-    const userPath = `users/${cred.user.uid}`;
-    let userSnap;
+  return runExclusiveAuth(async () => {
     try {
-      userSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      const cred = await signInWithEmailAndPassword(auth, email, input.password);
+      const userPath = `users/${cred.user.uid}`;
+      let userSnap;
+      try {
+        userSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      } catch (error) {
+        await signOut(auth).catch(() => {});
+        handleFirestoreError(error, OperationType.GET, userPath);
+      }
+
+      if (!userSnap.exists()) {
+        await signOut(auth).catch(() => {});
+        return { ok: false, error: 'Account profile not found. Please create an account first.' };
+      }
+
+      const data = userSnap.data();
+      const storedUsername = normalizeUsername(String(data.username || ''));
+      if (storedUsername !== username) {
+        await signOut(auth).catch(() => {});
+        return { ok: false, error: 'The entered username does not match this account.' };
+      }
+
+      const admin = await isCurrentUserAdmin(cred.user);
+      return { ok: true, profile: docToPublicProfile(data), isAdmin: admin };
     } catch (error) {
-      await signOut(auth).catch(() => {});
-      handleFirestoreError(error, OperationType.GET, userPath);
+      return { ok: false, ...mapFirebaseAuthError(error) };
     }
-
-    if (!userSnap.exists()) {
-      await signOut(auth).catch(() => {});
-      return { ok: false, error: 'Account profile not found. Please create an account first.' };
-    }
-
-    const data = userSnap.data();
-    const storedUsername = normalizeUsername(String(data.username || ''));
-    if (storedUsername !== username) {
-      await signOut(auth).catch(() => {});
-      return { ok: false, error: 'The entered username does not match this account.' };
-    }
-
-    const admin = await isCurrentUserAdmin(cred.user);
-    return { ok: true, profile: docToPublicProfile(data), isAdmin: admin };
-  } catch (error) {
-    return { ok: false, ...mapFirebaseAuthError(error) };
-  }
+  });
 }
 
 export async function signInWithGoogleAccount(): Promise<
@@ -403,36 +507,38 @@ export async function signInWithGoogleAccount(): Promise<
     }
   | AuthFailure
 > {
-  try {
-    const cred = await signInWithPopup(auth, googleProvider);
-    const userPath = `users/${cred.user.uid}`;
-    let userSnap;
+  return runExclusiveAuth(async () => {
     try {
-      userSnap = await getDoc(doc(db, 'users', cred.user.uid));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, userPath);
-    }
+      const cred = await signInWithPopup(auth, googleProvider);
+      const userPath = `users/${cred.user.uid}`;
+      let userSnap;
+      try {
+        userSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, userPath);
+      }
 
-    if (userSnap.exists()) {
-      const admin = await isCurrentUserAdmin(cred.user);
+      if (userSnap.exists()) {
+        const admin = await isCurrentUserAdmin(cred.user);
+        return {
+          ok: true,
+          needsProfileSetup: false,
+          profile: docToPublicProfile(userSnap.data()),
+          isAdmin: admin,
+        };
+      }
+
       return {
         ok: true,
-        needsProfileSetup: false,
-        profile: docToPublicProfile(userSnap.data()),
-        isAdmin: admin,
+        needsProfileSetup: true,
+        suggestedName: cred.user.displayName || '',
+        email: cred.user.email || '',
+        photoURL: cred.user.photoURL || DEFAULT_AVATAR,
       };
+    } catch (error) {
+      return { ok: false, ...mapFirebaseAuthError(error) };
     }
-
-    return {
-      ok: true,
-      needsProfileSetup: true,
-      suggestedName: cred.user.displayName || '',
-      email: cred.user.email || '',
-      photoURL: cred.user.photoURL || DEFAULT_AVATAR,
-    };
-  } catch (error) {
-    return { ok: false, ...mapFirebaseAuthError(error) };
-  }
+  });
 }
 
 export async function completeGoogleAccountSetup(input: {
@@ -444,6 +550,7 @@ export async function completeGoogleAccountSetup(input: {
     return { ok: false, error: 'No active Google sign-in session found. Please try again.' };
   }
 
+  const email = user.email;
   const realNameErr = validateRealName(input.realName);
   if (realNameErr) return { ok: false, error: realNameErr };
 
@@ -460,24 +567,26 @@ export async function completeGoogleAccountSetup(input: {
     };
   }
 
-  try {
-    const available = await checkUsernameAvailable(username);
-    if (!available) {
-      return { ok: false, error: 'That username is already taken. Please choose another.' };
-    }
+  return runExclusiveAuth(async () => {
+    try {
+      const available = await checkUsernameAvailable(username);
+      if (!available) {
+        return { ok: false, error: 'That username is already taken. Please choose another.' };
+      }
 
-    const profile = await writeNewAccountDocs({
-      user,
-      realName,
-      email: user.email,
-      username,
-      photoURL: user.photoURL,
-    });
-    const admin = await isCurrentUserAdmin(user);
-    return { ok: true, profile, isAdmin: admin };
-  } catch (error) {
-    return { ok: false, ...mapFirebaseAuthError(error) };
-  }
+      const profile = await writeNewAccountDocs({
+        user,
+        realName,
+        email,
+        username,
+        photoURL: user.photoURL,
+      });
+      const admin = await isCurrentUserAdmin(user);
+      return { ok: true, profile, isAdmin: admin };
+    } catch (error) {
+      return { ok: false, ...mapFirebaseAuthError(error) };
+    }
+  });
 }
 
 export async function requestPasswordReset(input: {
@@ -532,17 +641,19 @@ export async function sendVerificationEmailToCurrentUser(): Promise<{ ok: true }
 
 export async function loadActiveSessionProfile(user: User): Promise<
   | { status: 'authenticated'; profile: UserProfile; isAdmin: boolean }
-  | { status: 'needs_setup'; suggestedName: string; email: string }
+  | { status: 'needs_setup'; suggestedName: string; email: string; isGoogleUser: boolean }
   | { status: 'error' }
 > {
   const path = `users/${user.uid}`;
   try {
     const snap = await getDoc(doc(db, 'users', user.uid));
     if (!snap.exists()) {
+      const isGoogleUser = user.providerData.some((p) => p.providerId === 'google.com');
       return {
         status: 'needs_setup',
         suggestedName: user.displayName || '',
         email: user.email || '',
+        isGoogleUser,
       };
     }
     const admin = await isCurrentUserAdmin(user);

@@ -12,6 +12,7 @@ import {
 } from './services/storage';
 import { auth } from './services/firebase';
 import {
+  isManualAuthInProgress,
   loadActiveSessionProfile,
   signOutCloudAccount,
   updateCloudPublicProfile,
@@ -73,6 +74,9 @@ export default function App() {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      // Avoid racing with in-flight email/password signup, sign-in, or Google popup handlers.
+      if (isManualAuthInProgress()) return;
+
       if (!firebaseUser) {
         setUserProfile(null);
         setIsAdmin(false);
@@ -83,17 +87,23 @@ export default function App() {
 
       try {
         const res = await loadActiveSessionProfile(firebaseUser);
+        if (isManualAuthInProgress()) return;
+
         if (res.status === 'authenticated') {
           setUserProfile(res.profile);
           setIsAdmin(res.isAdmin);
           setGoogleSetup(null);
-        } else if (res.status === 'needs_setup') {
+        } else if (res.status === 'needs_setup' && res.isGoogleUser) {
           setUserProfile(null);
           setIsAdmin(false);
           setGoogleSetup({
             suggestedName: res.suggestedName,
             email: res.email,
           });
+        } else {
+          setUserProfile(null);
+          setIsAdmin(false);
+          setGoogleSetup(null);
         }
       } catch {
         // Leave user at AuthGate when session profile cannot be read.
