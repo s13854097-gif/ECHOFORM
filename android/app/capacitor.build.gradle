@@ -1,0 +1,8 @@
+// Capacitor build config stub
+android {
+    sourceSets {
+        main {
+            assets.srcDirs += ['src/main/assets']
+        }
+    }
+}
