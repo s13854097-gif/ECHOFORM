@@ -1,34 +1,97 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Capsule, ActiveTab, PerspectiveType, InteractivePoint } from '../types/echoform';
-import { Play, Pause, ArrowLeft, Volume2, VolumeX, MapPin, Layers, Info, Sparkles, Compass } from 'lucide-react';
+import { Play, Pause, ArrowLeft, Volume2, VolumeX, MapPin, Info, Loader2, Film, AlertCircle } from 'lucide-react';
 
 interface PlayerProps {
   capsule: Capsule;
   setActiveTab: (tab: ActiveTab) => void;
 }
 
+const FALLBACK_VIDEO_URL = 'https://vjs.zencdn.net/v/oceans.mp4';
+
+const PERSPECTIVE_TRANSFORM: Record<PerspectiveType, string> = {
+  primary: 'scale(1) translate(0%, 0%)',
+  secondary: 'scale(1.12) translate(-3%, -1%)',
+  ambient: 'scale(1.04) translate(0%, 1%)',
+  macro: 'scale(1.28) translate(2%, -2%)',
+};
+
+function formatTime(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds >= 0 ? Math.floor(seconds) : 0;
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
 export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentSceneIndex, setCurrentSceneIndex] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
   const [activePerspective, setActivePerspective] = useState<PerspectiveType>('primary');
-  const [isAudioMuted, setIsAudioMuted] = useState(false);
+  const [isAudioMuted, setIsAudioMuted] = useState(true);
+  const [needsAudioTap, setNeedsAudioTap] = useState(true);
   const [selectedPoint, setSelectedPoint] = useState<InteractivePoint | null>(null);
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
-  const [hasStartedAudio, setHasStartedAudio] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(true);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [usingFallbackVideo, setUsingFallbackVideo] = useState(false);
+  const [audioFailed, setAudioFailed] = useState(false);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
-  const noiseNodeRef = useRef<AudioNode | null>(null);
 
   const currentScene = capsule.sceneSequence[currentSceneIndex] || capsule.sceneSequence[0];
+  const activeAsset = useMemo(() => {
+    return (
+      capsule.mediaAssets.find(a => currentScene?.assetIds.includes(a.id)) ||
+      capsule.mediaAssets[currentSceneIndex] ||
+      capsule.mediaAssets[0]
+    );
+  }, [capsule.mediaAssets, currentScene, currentSceneIndex]);
 
-  // Initialize Web Audio API Synthesizer for 100% reliable sound without CORS failures
-  const initWebAudio = () => {
+  const environmentalAudio = capsule.audioTracks[0];
+
+  // Resolve real video source — prefer stored Blob for offline user recordings
+  const [resolvedVideoSrc, setResolvedVideoSrc] = useState<string>('');
+  useEffect(() => {
+    setVideoError(null);
+    setUsingFallbackVideo(false);
+    setIsBuffering(true);
+    setCurrentTime(0);
+
+    if (activeAsset?.blob instanceof Blob && activeAsset.blob.size > 0) {
+      const objectUrl = URL.createObjectURL(activeAsset.blob);
+      setResolvedVideoSrc(objectUrl);
+      return () => {
+        URL.revokeObjectURL(objectUrl);
+      };
+    }
+
+    if (activeAsset?.url && !activeAsset.url.startsWith('blob:')) {
+      setResolvedVideoSrc(activeAsset.url);
+    } else if (activeAsset?.url) {
+      // Stale blob URL without attached Blob — use verified fallback stream
+      setResolvedVideoSrc(FALLBACK_VIDEO_URL);
+      setUsingFallbackVideo(true);
+    } else {
+      setResolvedVideoSrc(FALLBACK_VIDEO_URL);
+      setUsingFallbackVideo(true);
+    }
+  }, [activeAsset]);
+
+  // Reset audio error state when audio source changes
+  useEffect(() => {
+    setAudioFailed(false);
+  }, [environmentalAudio?.url]);
+
+  // Subtle Web Audio fallback ONLY when remote audio track fails (e.g. offline)
+  const startFallbackAmbience = () => {
     if (audioCtxRef.current) {
       if (audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume();
+        audioCtxRef.current.resume().catch(() => {});
       }
       return;
     }
@@ -38,203 +101,296 @@ export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
       audioCtxRef.current = ctx;
 
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(isAudioMuted ? 0 : 0.25, ctx.currentTime);
+      gain.gain.setValueAtTime(isAudioMuted || !isPlaying ? 0 : 0.12, ctx.currentTime);
       gain.connect(ctx.destination);
       gainNodeRef.current = gain;
 
-      // Create pink/white noise buffer for environmental rain/wind soundscape
       const bufferSize = ctx.sampleRate * 2;
       const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
       const output = noiseBuffer.getChannelData(0);
+      let lastOut = 0;
       for (let i = 0; i < bufferSize; i++) {
-        output[i] = Math.random() * 2 - 1;
+        const white = Math.random() * 2 - 1;
+        output[i] = (lastOut + 0.02 * white) / 1.02;
+        lastOut = output[i];
+        output[i] *= 2.5;
       }
 
-      const whiteNoise = ctx.createBufferSource();
-      whiteNoise.buffer = noiseBuffer;
-      whiteNoise.loop = true;
+      const source = ctx.createBufferSource();
+      source.buffer = noiseBuffer;
+      source.loop = true;
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(800, ctx.currentTime);
+      filter.frequency.setValueAtTime(650, ctx.currentTime);
 
-      whiteNoise.connect(filter);
+      source.connect(filter);
       filter.connect(gain);
-      whiteNoise.start();
-      noiseNodeRef.current = whiteNoise;
-      setHasStartedAudio(true);
-    } catch (e) {
-      console.warn('Web Audio API not supported or blocked:', e);
+      source.start();
+    } catch (err) {
+      console.warn('Web Audio fallback unavailable:', err);
     }
   };
 
-  // Update gain when mute changes
   useEffect(() => {
     if (gainNodeRef.current && audioCtxRef.current) {
-      gainNodeRef.current.gain.setValueAtTime(isAudioMuted ? 0 : 0.25, audioCtxRef.current.currentTime);
+      const shouldPlay = audioFailed && isPlaying && !isAudioMuted;
+      gainNodeRef.current.gain.setValueAtTime(shouldPlay ? 0.12 : 0, audioCtxRef.current.currentTime);
     }
-  }, [isAudioMuted]);
+  }, [audioFailed, isPlaying, isAudioMuted]);
 
-  // Timeline timer & Canvas animation loop
   useEffect(() => {
-    let timer: any = null;
+    return () => {
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+    };
+  }, []);
+
+  // Keep video element synced with play/pause and mute state
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !resolvedVideoSrc) return;
+    video.muted = isAudioMuted;
     if (isPlaying) {
-      timer = setInterval(() => {
-        setCurrentTime(t => {
-          if (t >= (currentScene?.durationSec || 15)) {
-            if (currentSceneIndex < capsule.sceneSequence.length - 1) {
-              setCurrentSceneIndex(i => i + 1);
-              return 0;
-            } else {
-              setIsPlaying(false);
-              return 0;
-            }
-          }
-          return t + 1;
-        });
-      }, 1000);
+      video.play().catch((err) => {
+        console.warn('Video play deferred until interaction:', err);
+      });
+    } else {
+      video.pause();
     }
-    return () => {
-      if (timer) clearInterval(timer);
-    };
-  }, [isPlaying, currentSceneIndex, currentScene, capsule]);
+  }, [isPlaying, isAudioMuted, resolvedVideoSrc]);
 
-  // Canvas visualizer rendering loop
+  // Keep environmental audio element synced with play/pause, mute, and volume
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const audio = audioRef.current;
+    if (!audio || !environmentalAudio || audioFailed) return;
+    audio.volume = environmentalAudio.volume ?? 0.75;
+    audio.muted = isAudioMuted;
+    if (isPlaying && !isAudioMuted) {
+      audio.play().catch((err) => {
+        console.warn('Audio play deferred until interaction:', err);
+      });
+    } else {
+      audio.pause();
+    }
+  }, [isPlaying, isAudioMuted, environmentalAudio, audioFailed]);
 
-    let animationFrameId: number;
-    let particleOffset = 0;
-
-    const render = () => {
-      canvas.width = canvas.parentElement?.clientWidth || window.innerWidth;
-      canvas.height = canvas.parentElement?.clientHeight || window.innerHeight;
-
-      // Background gradient based on active perspective & scene
-      const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
-      if (currentSceneIndex === 0) {
-        grad.addColorStop(0, '#0f0c1b');
-        grad.addColorStop(0.5, '#1e1b4b');
-        grad.addColorStop(1, '#07090e');
-      } else {
-        grad.addColorStop(0, '#022329');
-        grad.addColorStop(0.5, '#090d16');
-        grad.addColorStop(1, '#000000');
-      }
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      // Draw immersive animated particles / spatial visualizer
-      ctx.fillStyle = 'rgba(6, 182, 212, 0.4)';
-      for (let i = 0; i < 60; i++) {
-        const x = (i * 73 + particleOffset * (i % 2 === 0 ? 1 : -1)) % canvas.width;
-        const y = (i * 41 + particleOffset * 1.5) % canvas.height;
-        const radius = (i % 3) + 1;
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Draw active scene title & pulse rings
-      ctx.save();
-      ctx.translate(canvas.width / 2, canvas.height / 2);
-      ctx.strokeStyle = 'rgba(124, 58, 237, 0.3)';
-      ctx.lineWidth = 2;
-      const pulseRadius = 120 + Math.sin(particleOffset * 0.05) * 20;
-      ctx.beginPath();
-      ctx.arc(0, 0, pulseRadius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-
-      particleOffset += 1.5;
-      animationFrameId = requestAnimationFrame(render);
-    };
-
-    render();
-
-    return () => {
-      cancelAnimationFrame(animationFrameId);
-    };
-  }, [currentSceneIndex]);
-
-  const handleInteraction = () => {
-    initWebAudio();
+  const enableSoundAndPlay = () => {
+    setNeedsAudioTap(false);
     setIsAudioMuted(false);
+    setIsPlaying(true);
+    if (videoRef.current) {
+      videoRef.current.muted = false;
+      videoRef.current.play().catch(() => {});
+    }
+    if (environmentalAudio && audioRef.current && !audioFailed) {
+      audioRef.current.muted = false;
+      audioRef.current.volume = environmentalAudio.volume ?? 0.75;
+      audioRef.current.play().catch(() => {
+        setAudioFailed(true);
+        startFallbackAmbience();
+      });
+    } else if (audioFailed) {
+      startFallbackAmbience();
+    }
   };
 
+  const togglePlayPause = () => {
+    const next = !isPlaying;
+    setIsPlaying(next);
+    if (next && needsAudioTap) {
+      enableSoundAndPlay();
+    }
+  };
+
+  const toggleMute = () => {
+    const nextMuted = !isAudioMuted;
+    setIsAudioMuted(nextMuted);
+    setNeedsAudioTap(false);
+    if (!nextMuted) {
+      if (videoRef.current) {
+        videoRef.current.muted = false;
+        videoRef.current.play().catch(() => {});
+      }
+      if (environmentalAudio && audioRef.current && !audioFailed) {
+        audioRef.current.muted = false;
+        audioRef.current.play().catch(() => {
+          setAudioFailed(true);
+          startFallbackAmbience();
+        });
+      } else if (audioFailed) {
+        startFallbackAmbience();
+      }
+    }
+  };
+
+  const handleVideoError = () => {
+    if (!usingFallbackVideo && resolvedVideoSrc !== FALLBACK_VIDEO_URL) {
+      console.warn('Primary experience video failed to load, switching to fallback stream.');
+      setUsingFallbackVideo(true);
+      setResolvedVideoSrc(FALLBACK_VIDEO_URL);
+      setVideoError(null);
+      setIsBuffering(true);
+    } else {
+      setIsBuffering(false);
+      setVideoError('Video unavailable offline. Showing experience cover frame.');
+    }
+  };
+
+  const handleVideoEnded = () => {
+    if (currentSceneIndex < capsule.sceneSequence.length - 1) {
+      setCurrentSceneIndex((i) => i + 1);
+      setCurrentTime(0);
+    } else if (videoRef.current) {
+      videoRef.current.currentTime = 0;
+      videoRef.current.play().catch(() => {});
+    }
+  };
+
+  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    video.currentTime = ratio * video.duration;
+    setCurrentTime(video.currentTime);
+  };
+
+  const effectiveDuration = duration > 0 ? duration : (currentScene?.durationSec || 15);
+  const progressPct = Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100));
+
   return (
-    <div className="fixed inset-0 z-50 bg-black text-white flex flex-col overflow-hidden" onClick={handleInteraction}>
+    <div className="fixed inset-0 z-50 bg-black text-white flex flex-col overflow-hidden">
       {/* Top Header Controls */}
-      <div className="absolute top-0 left-0 right-0 z-20 bg-gradient-to-b from-black/90 via-black/50 to-transparent px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className="absolute top-0 left-0 right-0 z-20 bg-gradient-to-b from-black/90 via-black/50 to-transparent px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <button
-            onClick={(e) => { e.stopPropagation(); setActiveTab('home'); }}
-            className="p-2.5 rounded-full bg-white/10 hover:bg-white/25 transition-colors text-white backdrop-blur-md cursor-pointer"
+            onClick={() => setActiveTab('home')}
+            className="p-2.5 rounded-full bg-white/10 hover:bg-white/25 transition-colors text-white backdrop-blur-md cursor-pointer shrink-0"
+            aria-label="Back to home"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <div>
-            <h1 className="text-base font-bold text-white tracking-wide">{capsule.title}</h1>
-            <p className="text-xs text-zinc-400 flex items-center gap-2">
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-bold text-white tracking-wide truncate">{capsule.title}</h1>
+            <p className="text-xs text-zinc-300 flex items-center gap-2 truncate">
               <span>By {capsule.creatorName}</span>
               <span>•</span>
-              <span className="text-cyan-400 capitalize">{currentScene?.title}</span>
+              <span className="text-cyan-400 truncate">{currentScene?.title || 'Experience Video'}</span>
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 shrink-0">
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              initWebAudio();
-              setIsAudioMuted(!isAudioMuted);
-            }}
-            className="p-2.5 rounded-full bg-white/10 hover:bg-white/25 transition-colors text-white backdrop-blur-md cursor-pointer flex items-center gap-2"
+            onClick={toggleMute}
+            className="px-3 py-2 rounded-full bg-white/10 hover:bg-white/25 transition-colors text-white backdrop-blur-md cursor-pointer flex items-center gap-2"
           >
-            {isAudioMuted ? <VolumeX className="w-5 h-5 text-red-400" /> : <Volume2 className="w-5 h-5 text-cyan-400" />}
-            <span className="text-xs font-medium pr-1">{isAudioMuted ? 'Muted' : 'Sound ON'}</span>
+            {isAudioMuted ? <VolumeX className="w-4 h-4 text-amber-300" /> : <Volume2 className="w-4 h-4 text-cyan-400" />}
+            <span className="text-xs font-medium hidden sm:inline">{isAudioMuted ? 'Tap for Sound' : 'Sound On'}</span>
           </button>
           <button
-            onClick={(e) => { e.stopPropagation(); setShowInfoDrawer(!showInfoDrawer); }}
+            onClick={() => setShowInfoDrawer(!showInfoDrawer)}
             className="p-2.5 rounded-full bg-white/10 hover:bg-white/25 transition-colors text-white backdrop-blur-md cursor-pointer"
+            aria-label="Experience details"
           >
             <Info className="w-5 h-5" />
           </button>
         </div>
       </div>
 
-      {/* Main Canvas Visualizer Viewport */}
+      {/* Main Real Video Viewport */}
       <div className="relative flex-1 bg-zinc-950 flex items-center justify-center overflow-hidden">
-        <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
-
-        {!hasStartedAudio && (
-          <div className="absolute inset-0 bg-black/70 backdrop-blur-md z-30 flex flex-col items-center justify-center p-6 text-center cursor-pointer">
-            <div className="p-5 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-white shadow-2xl mb-4 animate-bounce">
-              <Sparkles className="w-8 h-8" />
+        {resolvedVideoSrc && !videoError ? (
+          <video
+            key={resolvedVideoSrc}
+            ref={videoRef}
+            src={resolvedVideoSrc}
+            poster={capsule.thumbnail}
+            autoPlay
+            loop={capsule.sceneSequence.length <= 1}
+            muted={isAudioMuted}
+            playsInline
+            preload="auto"
+            onLoadStart={() => setIsBuffering(true)}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (Number.isFinite(v.duration) && v.duration > 0) {
+                setDuration(v.duration);
+              }
+            }}
+            onCanPlay={() => setIsBuffering(false)}
+            onPlaying={() => setIsBuffering(false)}
+            onWaiting={() => setIsBuffering(true)}
+            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            onEnded={handleVideoEnded}
+            onError={handleVideoError}
+            style={{ transform: PERSPECTIVE_TRANSFORM[activePerspective] }}
+            className="w-full h-full object-cover transition-transform duration-500 ease-out"
+          />
+        ) : (
+          <div className="relative w-full h-full flex items-center justify-center">
+            <img
+              src={capsule.thumbnail}
+              alt={capsule.title}
+              className="w-full h-full object-cover opacity-70"
+            />
+            <div className="absolute inset-0 bg-black/50 flex flex-col items-center justify-center p-6 text-center">
+              <AlertCircle className="w-10 h-10 text-amber-400 mb-3" />
+              <p className="text-sm font-semibold text-white mb-1">Video Stream Unavailable</p>
+              <p className="text-xs text-zinc-300 max-w-sm">{videoError || 'Check your connection or record a local clip.'}</p>
             </div>
-            <h3 className="text-lg font-bold text-white mb-2">Tap Anywhere to Enter Living Experience</h3>
-            <p className="text-xs text-zinc-300 max-w-sm mb-4">ZYVALIN Spatial Engine ready. Tap to initialize immersive video simulation and 3D soundscape.</p>
-            <button
-              onClick={handleInteraction}
-              className="px-6 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 text-white text-xs font-semibold shadow-lg shadow-violet-600/40 cursor-pointer"
-            >
-              Start Experience
-            </button>
           </div>
         )}
 
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30 pointer-events-none" />
+        {/* Environmental Audio Track */}
+        {environmentalAudio && !audioFailed && (
+          <audio
+            ref={audioRef}
+            src={environmentalAudio.url}
+            loop={environmentalAudio.loop ?? true}
+            muted={isAudioMuted}
+            preload="auto"
+            onError={() => {
+              setAudioFailed(true);
+              if (!isAudioMuted && isPlaying) startFallbackAmbience();
+            }}
+          />
+        )}
 
-        {/* Scene Watermark Center */}
-        <div className="absolute z-10 text-center pointer-events-none px-6">
-          <span className="text-xs uppercase tracking-widest text-violet-400 font-bold block mb-2">Scene {currentSceneIndex + 1}</span>
-          <h2 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight drop-shadow-lg mb-2">{currentScene?.title}</h2>
-          <p className="text-xs sm:text-sm text-zinc-300 max-w-lg mx-auto drop-shadow">{currentScene?.description}</p>
-        </div>
+        {/* Subtle bottom/top vignette for legible HUD without obscuring the video */}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/35 pointer-events-none" />
+
+        {/* Buffering indicator */}
+        {isBuffering && !videoError && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-10">
+            <div className="px-4 py-2.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 flex items-center gap-2 text-xs text-zinc-200">
+              <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+              <span>Loading experience video...</span>
+            </div>
+          </div>
+        )}
+
+        {/* Unmute pill prompt — keeps video clearly visible behind it */}
+        {needsAudioTap && !videoError && (
+          <button
+            onClick={enableSoundAndPlay}
+            className="absolute top-20 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 py-2 rounded-full bg-violet-600/90 hover:bg-violet-500 border border-white/25 text-white text-xs font-semibold shadow-xl backdrop-blur-md transition-all cursor-pointer"
+          >
+            <Volume2 className="w-4 h-4 text-cyan-300" />
+            <span>Tap to Enable Sound</span>
+          </button>
+        )}
+
+        {/* Fallback badge if primary URL failed */}
+        {usingFallbackVideo && !videoError && (
+          <div className="absolute bottom-36 right-4 sm:right-6 z-20 px-3 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-amber-500/30 text-[11px] text-amber-300 flex items-center gap-1.5">
+            <Film className="w-3.5 h-3.5" />
+            <span>Fallback preview video</span>
+          </div>
+        )}
 
         {/* Interactive Hotspots Overlay */}
         {capsule.interactivePoints
@@ -242,11 +398,11 @@ export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
           .map((point) => (
             <button
               key={point.id}
-              onClick={(e) => { e.stopPropagation(); setSelectedPoint(point); }}
+              onClick={() => setSelectedPoint(point)}
               style={{ top: `${point.coordinates.y}%`, left: `${point.coordinates.x}%` }}
-              className="absolute -translate-x-1/2 -translate-y-1/2 z-30 group cursor-pointer"
+              className="absolute -translate-x-1/2 -translate-y-1/2 z-20 group cursor-pointer"
             >
-              <div className="relative w-8 h-8 rounded-full bg-cyan-500/30 border border-cyan-400 flex items-center justify-center animate-ping absolute inset-0" />
+              <span className="w-8 h-8 rounded-full bg-cyan-500/30 border border-cyan-400 flex items-center justify-center animate-ping absolute inset-0" />
               <div className="relative w-8 h-8 rounded-full bg-cyan-600/90 border-2 border-white text-white flex items-center justify-center shadow-xl group-hover:scale-125 transition-transform">
                 <MapPin className="w-4 h-4" />
               </div>
@@ -258,29 +414,29 @@ export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
 
         {/* Selected Point Popup Modal */}
         {selectedPoint && (
-          <div className="absolute inset-x-4 bottom-28 z-40 max-w-lg mx-auto bg-black/85 backdrop-blur-2xl border border-cyan-500/40 p-6 rounded-3xl shadow-2xl">
+          <div className="absolute inset-x-4 bottom-36 z-40 max-w-lg mx-auto bg-black/85 backdrop-blur-2xl border border-cyan-500/40 p-5 rounded-2xl shadow-2xl">
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-cyan-400" />
                 <h4 className="text-sm font-bold text-white">{selectedPoint.title}</h4>
               </div>
-              <button onClick={(e) => { e.stopPropagation(); setSelectedPoint(null); }} className="text-xs text-zinc-400 hover:text-white">Close</button>
+              <button onClick={() => setSelectedPoint(null)} className="text-xs text-zinc-400 hover:text-white cursor-pointer">Close</button>
             </div>
             <p className="text-xs text-zinc-300 leading-relaxed">{selectedPoint.content}</p>
           </div>
         )}
 
         {/* Perspective Switcher HUD */}
-        <div className="absolute bottom-28 left-6 z-30 flex items-center gap-2 bg-black/60 backdrop-blur-xl px-4 py-2 rounded-2xl border border-white/15">
-          <span className="text-[10px] uppercase font-bold text-violet-400 mr-2">Perspective</span>
+        <div className="absolute bottom-36 left-4 sm:left-6 z-20 flex items-center gap-1.5 bg-black/60 backdrop-blur-xl px-3 py-1.5 rounded-xl border border-white/15">
+          <span className="text-[10px] uppercase font-bold text-violet-300 mr-1 hidden sm:inline">View</span>
           {(['primary', 'secondary', 'ambient', 'macro'] as PerspectiveType[]).map((p) => (
             <button
               key={p}
-              onClick={(e) => { e.stopPropagation(); setActivePerspective(p); }}
-              className={`px-3 py-1 rounded-xl text-xs capitalize transition-all cursor-pointer ${
+              onClick={() => setActivePerspective(p)}
+              className={`px-2.5 py-1 rounded-lg text-xs capitalize transition-all cursor-pointer ${
                 activePerspective === p
                   ? 'bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-semibold shadow-md'
-                  : 'text-zinc-400 hover:text-white'
+                  : 'text-zinc-300 hover:text-white'
               }`}
             >
               {p}
@@ -290,30 +446,39 @@ export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
       </div>
 
       {/* Bottom Control & Timeline Bar */}
-      <div className="absolute bottom-0 left-0 right-0 z-30 bg-black/90 backdrop-blur-2xl border-t border-white/10 p-6" onClick={(e) => e.stopPropagation()}>
-        <div className="max-w-4xl mx-auto flex flex-col gap-4">
+      <div className="relative z-30 bg-black/95 backdrop-blur-2xl border-t border-white/10 px-4 sm:px-6 py-4">
+        <div className="max-w-4xl mx-auto flex flex-col gap-3">
           <div className="flex items-center justify-between text-xs text-zinc-400">
-            <div className="flex items-center gap-3">
-              <span className="text-white font-semibold">{currentScene?.title}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-white font-semibold truncate">{currentScene?.title}</span>
               <span>•</span>
-              <span>Scene {currentSceneIndex + 1} of {capsule.sceneSequence.length}</span>
+              <span className="shrink-0">Scene {currentSceneIndex + 1} of {Math.max(1, capsule.sceneSequence.length)}</span>
             </div>
-            <span>{currentTime}s / {currentScene?.durationSec || 15}s</span>
+            <span className="shrink-0 tabular-nums">{formatTime(currentTime)} / {formatTime(effectiveDuration)}</span>
           </div>
 
-          {/* Timeline Scrubber */}
-          <div className="relative w-full h-2 bg-white/10 rounded-full overflow-hidden cursor-pointer">
+          {/* Interactive Timeline Scrubber */}
+          <div
+            onClick={handleSeek}
+            role="slider"
+            aria-label="Video playback progress"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(effectiveDuration)}
+            aria-valuenow={Math.round(currentTime)}
+            className="relative w-full h-2.5 bg-white/10 rounded-full overflow-hidden cursor-pointer"
+          >
             <div
-              className="absolute top-0 left-0 bottom-0 bg-gradient-to-r from-violet-500 to-cyan-400 transition-all duration-1000"
-              style={{ width: `${(currentTime / (currentScene?.durationSec || 15)) * 100}%` }}
+              className="absolute top-0 left-0 bottom-0 bg-gradient-to-r from-violet-500 to-cyan-400 transition-all duration-150"
+              style={{ width: `${progressPct}%` }}
             />
           </div>
 
-          <div className="flex items-center justify-between pt-2">
-            <div className="flex items-center gap-3">
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-3 overflow-x-auto">
               <button
-                onClick={() => { setIsPlaying(!isPlaying); initWebAudio(); }}
-                className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-white flex items-center justify-center shadow-lg hover:scale-105 transition-transform cursor-pointer"
+                onClick={togglePlayPause}
+                className="w-11 h-11 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-white flex items-center justify-center shadow-lg hover:scale-105 transition-transform cursor-pointer shrink-0"
+                aria-label={isPlaying ? 'Pause' : 'Play'}
               >
                 {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
               </button>
@@ -325,9 +490,9 @@ export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
                     onClick={() => {
                       setCurrentSceneIndex(idx);
                       setCurrentTime(0);
-                      initWebAudio();
+                      setIsPlaying(true);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
                       currentSceneIndex === idx
                         ? 'bg-violet-600 text-white shadow'
                         : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white'
@@ -339,10 +504,10 @@ export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 text-xs text-zinc-400">
-              <span className="flex items-center gap-1.5">
-                <Volume2 className="w-4 h-4 text-cyan-400" />
-                ZYVALIN Spatial 3D Soundscape
+            <div className="hidden md:flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
+              <Volume2 className="w-4 h-4 text-cyan-400" />
+              <span className="truncate max-w-[200px]">
+                {audioFailed ? 'Ambient Soundscape Fallback' : (environmentalAudio?.name || 'Original Video Audio')}
               </span>
             </div>
           </div>
@@ -351,31 +516,31 @@ export const Player: React.FC<PlayerProps> = ({ capsule, setActiveTab }) => {
 
       {/* Info Context Drawer */}
       {showInfoDrawer && (
-        <div className="absolute top-20 right-6 z-40 w-80 bg-black/90 backdrop-blur-2xl border border-white/15 rounded-3xl p-6 shadow-2xl animate-in slide-in-from-right-6" onClick={(e) => e.stopPropagation()}>
-          <div className="flex items-center justify-between mb-4">
+        <div className="absolute top-20 right-4 sm:right-6 z-40 w-80 max-w-[calc(100vw-2rem)] bg-black/90 backdrop-blur-2xl border border-white/15 rounded-2xl p-5 shadow-2xl">
+          <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-bold text-white">Experience Context</h3>
-            <button onClick={() => setShowInfoDrawer(false)} className="text-xs text-zinc-400 hover:text-white">Close</button>
+            <button onClick={() => setShowInfoDrawer(false)} className="text-xs text-zinc-400 hover:text-white cursor-pointer">Close</button>
           </div>
 
           <p className="text-xs text-zinc-300 leading-relaxed mb-4">{capsule.description}</p>
 
           {capsule.aiSummary && (
-            <div className="mb-4 p-3 rounded-2xl bg-violet-500/10 border border-violet-500/20">
+            <div className="mb-4 p-3 rounded-xl bg-violet-500/10 border border-violet-500/20">
               <span className="text-[10px] uppercase font-bold text-violet-400 block mb-1">AI Spatial Summary</span>
               <p className="text-xs text-violet-200">{capsule.aiSummary}</p>
             </div>
           )}
 
-          <div className="space-y-2 pt-4 border-t border-white/10 text-xs text-zinc-400">
-            <div className="flex justify-between">
+          <div className="space-y-2 pt-3 border-t border-white/10 text-xs text-zinc-400">
+            <div className="flex justify-between gap-2">
               <span>Capture Device:</span>
-              <span className="text-white">{capsule.captureMetadata.deviceModel}</span>
+              <span className="text-white text-right">{capsule.captureMetadata.deviceModel}</span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span>Ambient Noise:</span>
-              <span className="text-white">{capsule.captureMetadata.ambientNoiseLevel || 'Balanced'}</span>
+              <span className="text-white text-right">{capsule.captureMetadata.ambientNoiseLevel || 'Balanced'}</span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span>Explorations:</span>
               <span className="text-cyan-400">{capsule.viewsCount.toLocaleString()}</span>
             </div>

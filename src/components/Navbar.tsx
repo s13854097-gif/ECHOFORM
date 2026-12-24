@@ -1,14 +1,16 @@
 import React from 'react';
 import { ActiveTab } from '../types/echoform';
-import { Compass, Sparkles, BookOpen, User, Settings as SettingsIcon, Home, PlusCircle, Radio } from 'lucide-react';
+import { Compass, BookOpen, User, Settings as SettingsIcon, Home, PlusCircle, Radio, ShieldCheck } from 'lucide-react';
 
 interface NavbarProps {
   activeTab: ActiveTab;
   setActiveTab: (tab: ActiveTab) => void;
   draftCount: number;
+  publicHandle?: string;
+  isAdmin?: boolean;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, draftCount }) => {
+export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, draftCount, publicHandle, isAdmin }) => {
   return (
     <header className="sticky top-0 z-50 bg-black/80 backdrop-blur-xl border-b border-white/10 px-4 lg:px-8 py-3.5 flex items-center justify-between">
       <div className="flex items-center gap-6">
@@ -86,13 +88,29 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, draftCo
         <div className="flex items-center gap-1 bg-white/5 p-1 rounded-xl border border-white/10">
           <button
             onClick={() => setActiveTab('profile')}
-            title="Creator Profile"
-            className={`p-2 rounded-lg transition-colors ${
+            title={publicHandle ? `Profile (${publicHandle.startsWith('@') ? publicHandle : `@${publicHandle}`})` : 'Creator Profile'}
+            className={`flex items-center gap-1.5 p-2 sm:px-2.5 rounded-lg transition-colors cursor-pointer ${
               activeTab === 'profile' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white hover:bg-white/5'
             }`}
           >
-            <User className="w-4 h-4" />
+            <User className="w-4 h-4 shrink-0" />
+            {publicHandle && (
+              <span className="hidden lg:inline text-xs font-medium max-w-[110px] truncate">
+                {publicHandle.startsWith('@') ? publicHandle : `@${publicHandle}`}
+              </span>
+            )}
           </button>
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab('accounts')}
+              title="Accounts System (Admin)"
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'accounts' ? 'bg-cyan-600 text-white' : 'text-cyan-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('settings')}
             title="Settings"

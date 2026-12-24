@@ -1,5 +1,5 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
-import { Capsule, UserProfile, AppSettings } from '../types/echoform';
+import { Capsule, UserProfile, UserAccount, AppSettings } from '../types/echoform';
 
 interface EchoformDB extends DBSchema {
   capsules: {
@@ -11,10 +11,15 @@ interface EchoformDB extends DBSchema {
     key: string;
     value: any;
   };
+  accounts: {
+    key: string;
+    value: UserAccount;
+    indexes: { 'by-username': string };
+  };
 }
 
 const DB_NAME = 'echoform_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<EchoformDB>> | null = null;
 
@@ -29,6 +34,10 @@ export function getDB() {
         }
         if (!db.objectStoreNames.contains('settings')) {
           db.createObjectStore('settings');
+        }
+        if (!db.objectStoreNames.contains('accounts')) {
+          const accountStore = db.createObjectStore('accounts', { keyPath: 'id' });
+          accountStore.createIndex('by-username', 'username', { unique: true });
         }
       },
     });
@@ -49,7 +58,7 @@ const INITIAL_CAPSULES: Capsule[] = [
       {
         id: 'asset-1',
         type: 'video',
-        url: 'https://assets.mixkit.co/videos/preview/mixkit-rain-falling-on-the-water-1558-large.mp4',
+        url: 'https://archive.org/download/Flickr-6901498233/PDX_Pioneer_Place_Night_102-6901498233.mp4',
         timestamp: '00:00',
         duration: 15,
         perspective: 'primary',
@@ -58,7 +67,7 @@ const INITIAL_CAPSULES: Capsule[] = [
       {
         id: 'asset-2',
         type: 'video',
-        url: 'https://assets.mixkit.co/videos/preview/mixkit-neon-signs-in-a-city-at-night-41527-large.mp4',
+        url: 'https://upload.wikimedia.org/wikipedia/commons/b/b9/Ocean_Moon_Glint_and_City_Night_Lights_in_4K.webm',
         timestamp: '00:15',
         duration: 20,
         perspective: 'ambient',
@@ -87,7 +96,7 @@ const INITIAL_CAPSULES: Capsule[] = [
       {
         id: 'aud-1',
         type: 'environmental',
-        url: 'https://actions.google.com/sounds/v1/weather/rain_heavy.ogg',
+        url: 'https://upload.wikimedia.org/wikipedia/commons/8/8a/Sound_of_rain.ogg',
         volume: 0.8,
         loop: true,
         name: 'Gentle Rain & Spatial Hum',
@@ -135,11 +144,20 @@ const INITIAL_CAPSULES: Capsule[] = [
       {
         id: 'asset-alp-1',
         type: 'video',
-        url: 'https://assets.mixkit.co/videos/preview/mixkit-clouds-and-blue-sky-2408-large.mp4',
+        url: 'https://archive.org/download/Good_Morning_Issaquah_-_Sunrise_Timelapse/Good_Morning_Issaquah_-_Sunrise_Timelapse.mp4',
         timestamp: '00:00',
         duration: 25,
         perspective: 'primary',
         location: { lat: 45.9763, lng: 7.6586, name: 'High Ridge Alpha' },
+      },
+      {
+        id: 'asset-alp-2',
+        type: 'video',
+        url: 'https://archive.org/download/pctvfl-Beautiful_Pierce_County_Timelapse_MountainCam_PNW/Beautiful_Pierce_County_Timelapse_MountainCam_PNW.mp4',
+        timestamp: '00:25',
+        duration: 20,
+        perspective: 'ambient',
+        location: { lat: 45.9800, lng: 7.6610, name: 'North Ridge Horizon' },
       },
     ],
     sceneSequence: [
@@ -151,15 +169,23 @@ const INITIAL_CAPSULES: Capsule[] = [
         transition: 'fade',
         durationSec: 25,
       },
+      {
+        id: 'scene-alp-2',
+        title: 'Mountain Horizon Timelapse',
+        description: 'Sweeping clouds crossing the sunlit peaks.',
+        assetIds: ['asset-alp-2'],
+        transition: 'dissolve',
+        durationSec: 20,
+      },
     ],
     audioTracks: [
       {
         id: 'aud-alp-1',
         type: 'environmental',
-        url: 'https://assets.mixkit.co/sfx/preview/mixkit-wind-breeze-and-trees-1175.mp3',
-        volume: 0.9,
+        url: 'https://upload.wikimedia.org/wikipedia/commons/4/42/Rain_and_thunder.ogg',
+        volume: 0.45,
         loop: true,
-        name: 'Alpine Gale',
+        name: 'High Altitude Weather Ambience',
       },
     ],
     interactivePoints: [
@@ -204,7 +230,7 @@ const INITIAL_CAPSULES: Capsule[] = [
       {
         id: 'asset-cc-1',
         type: 'video',
-        url: 'https://assets.mixkit.co/videos/preview/mixkit-hands-of-a-man-playing-electric-guitar-41528-large.mp4',
+        url: 'https://upload.wikimedia.org/wikipedia/commons/3/37/Beachfront_B-Roll-_Record_Background_%28Free_to_Use_Stock_Footage%29.webm',
         timestamp: '00:00',
         duration: 18,
         perspective: 'secondary',
@@ -215,7 +241,7 @@ const INITIAL_CAPSULES: Capsule[] = [
       {
         id: 'scene-cc-1',
         title: 'Warm Vacuum Glow',
-        description: 'Tubes glowing amber during analog playback session.',
+        description: 'Spinning analog vinyl record during acoustic lounge session.',
         assetIds: ['asset-cc-1'],
         transition: 'cinematic',
         durationSec: 18,
@@ -225,10 +251,10 @@ const INITIAL_CAPSULES: Capsule[] = [
       {
         id: 'aud-cc-1',
         type: 'environmental',
-        url: 'https://assets.mixkit.co/sfx/preview/mixkit-vinyl-record-player-needle-drop-1107.mp3',
-        volume: 0.7,
+        url: 'https://upload.wikimedia.org/wikipedia/commons/6/67/AcousticGuitarSample.ogg',
+        volume: 0.75,
         loop: true,
-        name: 'Warm Acoustic Resonance',
+        name: 'Warm Acoustic Guitar Sample',
       },
     ],
     interactivePoints: [
@@ -285,10 +311,21 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export async function initStorage() {
   const db = await getDB();
-  // Always upsert seed capsules so brand updates (like ZYVALIN creator names) reflect immediately
   for (const cap of INITIAL_CAPSULES) {
     const existing = await db.get('capsules', cap.id);
-    if (!existing || existing.creatorName.includes('Kai Zen') || existing.creatorName.includes('Elena Vance') || existing.creatorName.includes('Sora Tanaka') || existing.creatorName.includes('Zeta') || existing.creatorName.includes('Aether') || existing.creatorName.includes('Nova')) {
+    const hasLegacyCreator = existing && (
+      existing.creatorName.includes('Kai Zen') ||
+      existing.creatorName.includes('Elena Vance') ||
+      existing.creatorName.includes('Sora Tanaka') ||
+      existing.creatorName.includes('Zeta') ||
+      existing.creatorName.includes('Aether') ||
+      existing.creatorName.includes('Nova')
+    );
+    const hasDeadMedia = existing && (
+      existing.mediaAssets.some(a => a.url.includes('mixkit.co')) ||
+      existing.audioTracks.some(a => a.url.includes('mixkit.co') || a.url.includes('actions.google.com'))
+    );
+    if (!existing || hasLegacyCreator || hasDeadMedia) {
       await db.put('capsules', cap);
     }
   }
@@ -342,4 +379,26 @@ export async function getAppSettings(): Promise<AppSettings> {
 export async function saveAppSettings(settings: AppSettings): Promise<void> {
   const db = await getDB();
   await db.put('settings', settings, 'app_settings');
+}
+
+export async function getAllAccounts(): Promise<UserAccount[]> {
+  const db = await getDB();
+  return db.getAll('accounts');
+}
+
+export async function getAccountByUsername(username: string): Promise<UserAccount | undefined> {
+  const db = await getDB();
+  return db.getFromIndex('accounts', 'by-username', username.toLowerCase());
+}
+
+export async function saveAccount(account: UserAccount): Promise<void> {
+  const db = await getDB();
+  await db.put('accounts', account);
+}
+
+export async function clearAllLocalData(): Promise<void> {
+  const db = await getDB();
+  await db.clear('capsules');
+  await db.clear('settings');
+  await db.clear('accounts');
 }

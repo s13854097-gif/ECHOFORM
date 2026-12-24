@@ -1,0 +1,232 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameId(u) {
+      return u is string && u.size() >= 3 && u.size() <= 24 && u.matches('^[a-z0-9._]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 's13854097@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserPublicProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'username',
+          'handle',
+          'profileImage',
+          'bio',
+          'showProfileInExplore',
+          'allowDownloads',
+          'role',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'username',
+          'handle',
+          'profileImage',
+          'bio',
+          'showProfileInExplore',
+          'allowDownloads',
+          'role',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24 && data.username.matches('^[a-z0-9._]+$')
+        && data.handle is string && data.handle.size() >= 4 && data.handle.size() <= 25 && data.handle == '@' + data.username
+        && data.profileImage is string && data.profileImage.size() <= 500 && (data.profileImage == '' || data.profileImage.matches('^https?://.*'))
+        && data.bio is string && data.bio.size() <= 300
+        && data.showProfileInExplore is bool
+        && data.allowDownloads is bool
+        && data.role is string && (data.role == 'user' || data.role == 'admin')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'realName', 'email', 'username', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'realName', 'email', 'username', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.realName is string && data.realName.size() >= 2 && data.realName.size() <= 80
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24 && data.username.matches('^[a-z0-9._]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.keys().hasAll(['uid', 'username', 'handle', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'username', 'handle', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24 && data.username.matches('^[a-z0-9._]+$')
+        && data.handle is string && data.handle.size() >= 4 && data.handle.size() <= 25 && data.handle == '@' + data.username
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'grantedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.grantedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (Public Profile, Zero PII) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId) ||
+        isAdmin() ||
+        (isSignedIn() && resource.data.showProfileInExplore == true)
+      );
+
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.showProfileInExplore == true
+      );
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPublicProfile(incoming())
+        && incoming().uid == userId
+        && incoming().role == 'user'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/usernames/$(incoming().username))
+        && existsAfter(/databases/$(database)/documents/users/$(userId)/private/info);
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserPublicProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Owner updates own public profile (cannot alter role)
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'username',
+              'handle',
+              'profileImage',
+              'bio',
+              'showProfileInExplore',
+              'allowDownloads',
+              'updatedAt'
+            ])
+            && (
+              incoming().username == existing().username ||
+              existsAfter(/databases/$(database)/documents/usernames/$(incoming().username))
+            )
+          ) ||
+          // Action: Admin updates moderation visibility or role
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'showProfileInExplore',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // --- Subcollection: /users/{userId}/private/{docId} (Strictly Private PII) ---
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isOwner(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'realName', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && docId == 'info' && isAdmin();
+      }
+    }
+
+    // --- Collection: /usernames/{username} (Unique Username Index, Zero PII) ---
+    match /usernames/{username} {
+      // Exact document lookup only so availability and forgot-password checks work without exposing emails.
+      allow get: if isValidUsernameId(username);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidUsernameId(username)
+        && isValidUsernameClaim(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().username == username
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if false;
+
+      allow delete: if isValidUsernameId(username) && (
+        (isSignedIn() && resource.data.uid == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // --- Collection: /admins/{userId} (Admin Role Registry) ---
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(userId)
+        && isValidAdminRecord(incoming())
+        && incoming().uid == userId
+        && incoming().grantedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+  }
+}

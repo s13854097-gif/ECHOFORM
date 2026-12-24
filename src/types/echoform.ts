@@ -92,14 +92,45 @@ export interface Capsule {
 }
 
 export interface UserProfile {
+  uid?: string;
   username: string;
   handle: string;
   profileImage: string;
   bio: string;
+  role?: 'user' | 'admin';
   privacySettings: {
     showProfileInExplore: boolean;
     allowDownloads: boolean;
   };
+}
+
+export interface UserAccount extends UserProfile {
+  id: string;
+  /** Strictly private — never displayed publicly or embedded in capsules. */
+  realName: string;
+  passwordHash: string;
+  passwordSalt: string;
+  createdAt: string;
+}
+
+export interface OwnerPrivateInfo {
+  email: string;
+  emailVerified: boolean;
+  hasRealNameOnFile: boolean;
+  providerIds: string[];
+}
+
+export interface AccountDirectoryEntry {
+  uid: string;
+  username: string;
+  handle: string;
+  profileImage: string;
+  role: 'user' | 'admin';
+  showProfileInExplore: boolean;
+  createdAt: string;
+  /** Strictly visible only to verified admins inside the Accounts System view. */
+  realName: string;
+  email: string;
 }
 
 export interface AppSettings {
@@ -111,4 +142,4 @@ export interface AppSettings {
   theme: 'deep-charcoal' | 'electric-violet' | 'obsidian';
 }
 
-export type ActiveTab = 'home' | 'explore' | 'library' | 'capture' | 'builder' | 'player' | 'profile' | 'settings';
+export type ActiveTab = 'home' | 'explore' | 'library' | 'capture' | 'builder' | 'player' | 'profile' | 'accounts' | 'settings';

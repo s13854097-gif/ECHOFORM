@@ -1,14 +1,22 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Capsule, MediaAsset, PerspectiveType, ActiveTab } from '../types/echoform';
-import { Video, Mic, Square, Circle, MapPin, Settings, Sparkles, RefreshCw, CheckCircle2, AlertCircle, ArrowLeft, Layers, Volume2 } from 'lucide-react';
+import { Video, Square, Circle, MapPin, Settings, Sparkles, CheckCircle2, ArrowLeft, Layers, Upload } from 'lucide-react';
 
 interface CaptureProps {
   onSaveDraft: (capsule: Capsule) => void;
   setActiveTab: (tab: ActiveTab) => void;
   onEditInBuilder: (capsule: Capsule) => void;
+  creatorHandle: string;
+  creatorAvatar: string;
 }
 
-export const Capture: React.FC<CaptureProps> = ({ onSaveDraft, setActiveTab, onEditInBuilder }) => {
+export const Capture: React.FC<CaptureProps> = ({
+  onSaveDraft,
+  setActiveTab,
+  onEditInBuilder,
+  creatorHandle,
+  creatorAvatar,
+}) => {
   const [title, setTitle] = useState('New Living Experience');
   const [description, setDescription] = useState('');
   const [perspective, setPerspective] = useState<PerspectiveType>('primary');
@@ -78,36 +86,110 @@ export const Capture: React.FC<CaptureProps> = ({ onSaveDraft, setActiveTab, onE
     }
   };
 
+  const generateVideoThumbnail = (videoUrl: string): Promise<string> => {
+    return new Promise((resolve) => {
+      const fallback = 'https://images.unsplash.com/photo-1503899036084-c55cdd92da26?w=800&auto=format&fit=crop&q=80';
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.src = videoUrl;
+      const timer = setTimeout(() => resolve(fallback), 3000);
+      video.onloadeddata = () => {
+        video.currentTime = Math.min(0.5, video.duration || 0);
+      };
+      video.onseeked = () => {
+        clearTimeout(timer);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 640;
+          canvas.height = 360;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', 0.78));
+            return;
+          }
+        } catch {
+          // Cross-origin canvas taint fallback
+        }
+        resolve(fallback);
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      };
+    });
+  };
+
+  const handleVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const detectedDuration = await new Promise<number>((resolve) => {
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.src = url;
+      v.onloadedmetadata = () => resolve(Math.max(1, Math.round(v.duration || 15)));
+      v.onerror = () => resolve(15);
+    });
+    const thumb = await generateVideoThumbnail(url);
+    const uploadedAsset: MediaAsset = {
+      id: `asset-${Date.now()}`,
+      type: 'video',
+      url,
+      blob: file,
+      timestamp: new Date().toLocaleTimeString(),
+      duration: detectedDuration,
+      perspective,
+      location,
+      thumbnailUrl: thumb,
+    };
+    setCapturedAssets(prev => [...prev, uploadedAsset]);
+    e.target.value = '';
+  };
+
   // Start recording clip
   const startRecording = () => {
     chunksRef.current = [];
     if (streamRef.current && useCamera) {
       try {
-        const recorder = new MediaRecorder(streamRef.current, { mimeType: 'video/webm;codecs=vp8,opus' });
+        const preferredTypes = [
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+          'video/mp4',
+        ];
+        const mimeType = preferredTypes.find(t => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t));
+        const recorder = mimeType
+          ? new MediaRecorder(streamRef.current, { mimeType })
+          : new MediaRecorder(streamRef.current);
+        const capturedMime = recorder.mimeType || mimeType || 'video/webm';
         recorder.ondataavailable = (e) => {
           if (e.data && e.data.size > 0) {
             chunksRef.current.push(e.data);
           }
         };
-        recorder.onstop = () => {
-          const blob = new Blob(chunksRef.current, { type: 'video/webm' });
+        recorder.onstop = async () => {
+          const blob = new Blob(chunksRef.current, { type: capturedMime });
           const url = URL.createObjectURL(blob);
+          const thumb = await generateVideoThumbnail(url);
           const newAsset: MediaAsset = {
             id: `asset-${Date.now()}`,
             type: 'video',
             url,
             blob,
             timestamp: new Date().toLocaleTimeString(),
-            duration: recordingTime,
+            duration: Math.max(1, recordingTime),
             perspective,
             location,
+            thumbnailUrl: thumb,
           };
           setCapturedAssets(prev => [...prev, newAsset]);
         };
         recorder.start();
         mediaRecorderRef.current = recorder;
       } catch (e) {
-        console.warn('MediaRecorder error, falling back to simulated asset:', e);
+        console.warn('MediaRecorder error, falling back to verified sample video:', e);
       }
     }
 
@@ -123,15 +205,15 @@ export const Capture: React.FC<CaptureProps> = ({ onSaveDraft, setActiveTab, onE
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     } else {
-      // Simulated asset if recorder isn't active
       const simulatedAsset: MediaAsset = {
         id: `asset-${Date.now()}`,
         type: 'video',
-        url: 'https://assets.mixkit.co/videos/preview/mixkit-clouds-and-blue-sky-2408-large.mp4',
+        url: 'https://archive.org/download/Good_Morning_Issaquah_-_Sunrise_Timelapse/Good_Morning_Issaquah_-_Sunrise_Timelapse.mp4',
         timestamp: new Date().toLocaleTimeString(),
-        duration: recordingTime || 12,
+        duration: recordingTime || 15,
         perspective,
         location,
+        thumbnailUrl: 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?w=800&auto=format&fit=crop&q=80',
       };
       setCapturedAssets(prev => [...prev, simulatedAsset]);
     }
@@ -144,47 +226,51 @@ export const Capture: React.FC<CaptureProps> = ({ onSaveDraft, setActiveTab, onE
 
   // Finalize capsule and pass to Builder
   const handleProceedToBuilder = () => {
+    const stamp = Date.now();
+    const assetsToUse: MediaAsset[] = capturedAssets.length > 0 ? capturedAssets : [
+      {
+        id: `asset-default-${stamp}`,
+        type: 'video',
+        url: 'https://archive.org/download/Flickr-6901498233/PDX_Pioneer_Place_Night_102-6901498233.mp4',
+        timestamp: '00:00',
+        duration: 15,
+        perspective: 'primary',
+        location,
+      }
+    ];
+    const scenes = assetsToUse.map((a, i) => ({
+      id: `scene-${i}-${stamp}`,
+      title: `Scene ${i + 1} (${a.perspective})`,
+      description: `Captured spatial clip with ${a.perspective} perspective.`,
+      assetIds: [a.id],
+      transition: 'cinematic' as const,
+      durationSec: a.duration || 15,
+    }));
+
     const newCapsule: Capsule = {
-      id: `cap-${Date.now()}`,
-      creatorId: 'user-current',
-      creatorName: 'Alex Vance',
-      creatorAvatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
+      id: `cap-${stamp}`,
+      creatorId: creatorHandle || 'zyvalin_operator',
+      creatorName: creatorHandle || '@zyvalin_operator',
+      creatorAvatar: creatorAvatar || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=80',
       title: title || 'Untitled Living Experience',
       description: description || 'Captured living memory experience with spatial perspective.',
       creationDate: new Date().toISOString(),
-      mediaAssets: capturedAssets.length > 0 ? capturedAssets : [
-        {
-          id: `asset-default-${Date.now()}`,
-          type: 'video',
-          url: 'https://assets.mixkit.co/videos/preview/mixkit-rain-falling-on-the-water-1558-large.mp4',
-          timestamp: '00:00',
-          duration: 15,
-          perspective: 'primary',
-          location,
-        }
-      ],
-      sceneSequence: capturedAssets.map((a, i) => ({
-        id: `scene-${i}-${Date.now()}`,
-        title: `Scene ${i + 1} (${a.perspective})`,
-        description: `Captured spatial clip with ${a.perspective} perspective.`,
-        assetIds: [a.id],
-        transition: 'cinematic',
-        durationSec: a.duration || 15,
-      })),
+      mediaAssets: assetsToUse,
+      sceneSequence: scenes,
       audioTracks: [
         {
-          id: `aud-${Date.now()}`,
+          id: `aud-${stamp}`,
           type: 'environmental',
-          url: 'https://assets.mixkit.co/sfx/preview/mixkit-light-rain-loop-2393.mp3',
-          volume: 0.8,
+          url: 'https://upload.wikimedia.org/wikipedia/commons/8/8a/Sound_of_rain.ogg',
+          volume: 0.7,
           loop: true,
-          name: 'Captured Spatial Audio Landscape',
+          name: 'Captured Environmental Audio',
         }
       ],
       interactivePoints: [
         {
-          id: `pt-${Date.now()}`,
-          sceneId: 'scene-0',
+          id: `pt-${stamp}`,
+          sceneId: scenes[0].id,
           timestampSec: 3,
           title: 'Primary Capture Point',
           content: 'Initial viewpoint established during live capture session.',
@@ -193,7 +279,7 @@ export const Capture: React.FC<CaptureProps> = ({ onSaveDraft, setActiveTab, onE
         }
       ],
       captureMetadata: {
-        deviceModel: 'Echoform Mobile Spatial Rig',
+        deviceModel: 'ZYVALIN Mobile Spatial Rig',
         os: 'EchoOS 4.2',
         location,
         ambientNoiseLevel: 'Optimal (42dB)',
@@ -201,10 +287,10 @@ export const Capture: React.FC<CaptureProps> = ({ onSaveDraft, setActiveTab, onE
         lighting: 'Natural Ambient',
       },
       privacySettings: 'private',
-      thumbnail: capturedAssets[0]?.url || 'https://images.unsplash.com/photo-1503899036084-c55cdd92da26?w=800&auto=format&fit=crop&q=80',
+      thumbnail: assetsToUse[0]?.thumbnailUrl || 'https://images.unsplash.com/photo-1503899036084-c55cdd92da26?w=800&auto=format&fit=crop&q=80',
       processingStatus: 'draft',
       version: '1.0.0',
-      integrityHash: `sha256-${Date.now()}`,
+      integrityHash: `sha256-${stamp}`,
       categories: ['Immersive', 'Live Capture'],
       downloadsCount: 0,
       viewsCount: 0,
@@ -274,15 +360,22 @@ export const Capture: React.FC<CaptureProps> = ({ onSaveDraft, setActiveTab, onE
               </div>
 
               {/* Bottom Capture Controls */}
-              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-4 bg-black/70 backdrop-blur-xl px-6 py-3 rounded-full border border-white/15 shadow-2xl">
+              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-black/70 backdrop-blur-xl px-4 sm:px-6 py-3 rounded-full border border-white/15 shadow-2xl">
                 {!isRecording ? (
-                  <button
-                    onClick={startRecording}
-                    className="flex items-center gap-2 px-6 py-3 rounded-full bg-gradient-to-r from-red-500 to-rose-600 text-white font-semibold text-xs shadow-lg shadow-red-500/30 hover:scale-105 transition-transform cursor-pointer"
-                  >
-                    <Circle className="w-4 h-4 fill-current" />
-                    Start Clip Recording
-                  </button>
+                  <>
+                    <button
+                      onClick={startRecording}
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-gradient-to-r from-red-500 to-rose-600 text-white font-semibold text-xs shadow-lg shadow-red-500/30 hover:scale-105 transition-transform cursor-pointer whitespace-nowrap"
+                    >
+                      <Circle className="w-4 h-4 fill-current" />
+                      Record Clip
+                    </button>
+                    <label className="flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap">
+                      <Upload className="w-4 h-4 text-cyan-400" />
+                      Upload Video
+                      <input type="file" accept="video/*" onChange={handleVideoFileSelect} className="hidden" />
+                    </label>
+                  </>
                 ) : (
                   <button
                     onClick={stopRecording}
