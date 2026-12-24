@@ -2,6 +2,12 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Capsule, MediaAsset, PerspectiveType, ActiveTab } from '../types/echoform';
 import { Video, Square, Circle, MapPin, Settings, Sparkles, CheckCircle2, ArrowLeft, Layers, Upload } from 'lucide-react';
 
+import {
+  getSavedPermissions,
+  savePermissionState,
+  syncPermissionsWithBrowser,
+} from '../services/permissions';
+
 interface CaptureProps {
   onSaveDraft: (capsule: Capsule) => void;
   setActiveTab: (tab: ActiveTab) => void;
@@ -27,7 +33,10 @@ export const Capture: React.FC<CaptureProps> = ({
   const [locationStatus, setLocationStatus] = useState<'idle' | 'fetching' | 'success' | 'denied'>('idle');
   const [videoQuality, setVideoQuality] = useState<'1080p' | '720p' | '4K'>('1080p');
   const [audioQuality, setAudioQuality] = useState<'standard' | 'spatial'>('spatial');
-  const [useCamera, setUseCamera] = useState(true);
+  const [useCamera, setUseCamera] = useState(() => {
+    const saved = getSavedPermissions();
+    return saved.camera !== 'denied' && saved.microphone !== 'denied';
+  });
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -35,39 +44,61 @@ export const Capture: React.FC<CaptureProps> = ({
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<any>(null);
 
-  // Initialize camera stream
+  // Initialize camera stream (remembers prior permission decision to avoid repeated prompts)
   useEffect(() => {
+    let active = true;
     async function initCamera() {
+      const synced = await syncPermissionsWithBrowser();
+      if (!active) return;
+
+      if (synced.camera === 'denied' || synced.microphone === 'denied') {
+        setUseCamera(false);
+        return;
+      }
+
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 1920 }, height: { ideal: 1080 } },
           audio: true,
         });
+        if (!active) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+        savePermissionState('camera', 'granted');
+        savePermissionState('microphone', 'granted');
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
       } catch (err) {
-        console.warn('Camera access unavailable or denied, falling back to simulated capture mode:', err);
+        const errName = err instanceof Error ? err.name : '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          savePermissionState('camera', 'denied');
+          savePermissionState('microphone', 'denied');
+        }
+        console.warn('Camera access unavailable or denied, falling back to upload mode:', err);
         setUseCamera(false);
       }
     }
     if (useCamera) {
-      initCamera();
+      void initCamera();
     }
     return () => {
+      active = false;
       if (streamRef.current) {
         streamRef.current.getTracks().forEach(t => t.stop());
       }
     };
   }, [useCamera]);
 
-  // Request location
+  // Request location (remembers acceptance once granted)
   const requestLocation = () => {
     setLocationStatus('fetching');
     if ('geolocation' in navigator) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
+          savePermissionState('geolocation', 'granted');
           setLocation({
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
@@ -75,7 +106,10 @@ export const Capture: React.FC<CaptureProps> = ({
           });
           setLocationStatus('success');
         },
-        () => {
+        (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            savePermissionState('geolocation', 'denied');
+          }
           setLocationStatus('denied');
           setLocation({ lat: 35.6762, lng: 139.6503, name: 'Tokyo Metropolis (Simulated)' });
         },
@@ -85,6 +119,13 @@ export const Capture: React.FC<CaptureProps> = ({
       setLocationStatus('denied');
     }
   };
+
+  // Auto-attach location quietly if the user already granted location permission earlier
+  useEffect(() => {
+    if (getSavedPermissions().geolocation === 'granted') {
+      requestLocation();
+    }
+  }, []);
 
   const generateVideoThumbnail = (videoUrl: string): Promise<string> => {
     return new Promise((resolve) => {

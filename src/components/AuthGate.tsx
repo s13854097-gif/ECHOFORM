@@ -11,7 +11,6 @@ import {
   signOutCloudAccount,
 } from '../services/auth';
 import {
-  Radio,
   Lock,
   Eye,
   EyeOff,
@@ -187,10 +186,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       <div className="relative z-10 w-full max-w-md bg-zinc-900/75 backdrop-blur-2xl border border-white/10 rounded-3xl p-6 sm:p-8 shadow-2xl">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-violet-600 via-purple-600 to-cyan-400 p-0.5 shadow-lg shadow-violet-500/30 mb-3">
-            <div className="w-full h-full bg-black rounded-[14px] flex items-center justify-center">
-              <Radio className="w-6 h-6 text-cyan-400" />
-            </div>
+          <div className="w-16 h-16 rounded-2xl bg-[#01040B] border border-cyan-500/30 overflow-hidden shadow-lg shadow-violet-500/30 mb-3">
+            <img
+              src="/assets/echoform-e-icon.png"
+              alt="ECHOFORM"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
           </div>
           <h1 className="font-bold tracking-widest text-xl bg-gradient-to-r from-white via-violet-200 to-cyan-300 bg-clip-text text-transparent">
             ZYVALIN ECHOFORM

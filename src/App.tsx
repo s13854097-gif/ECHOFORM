@@ -18,6 +18,7 @@ import {
 } from './services/auth';
 
 import { AuthGate } from './components/AuthGate';
+import { LaunchSplash } from './components/LaunchSplash';
 import { Navbar } from './components/Navbar';
 import { Home } from './components/Home';
 import { Explore } from './components/Explore';
@@ -36,6 +37,7 @@ export default function App() {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+  const [splashDone, setSplashDone] = useState(false);
   const [googleSetup, setGoogleSetup] = useState<{
     suggestedName: string;
     email: string;
@@ -171,18 +173,12 @@ export default function App() {
 
   const draftCount = capsules.filter(c => c.isDraft).length;
 
-  if (isLoading || !authReady) {
+  if (!splashDone) {
     return (
-      <div className="min-h-screen bg-[#07090e] text-white flex items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-violet-600 to-cyan-400 p-0.5 animate-pulse">
-            <div className="w-full h-full bg-black rounded-[14px]" />
-          </div>
-          <span className="text-xs uppercase font-bold tracking-widest text-violet-400">
-            Loading ZYVALIN ECHOFORM...
-          </span>
-        </div>
-      </div>
+      <LaunchSplash
+        isReady={!isLoading && authReady}
+        onComplete={() => setSplashDone(true)}
+      />
     );
   }
 

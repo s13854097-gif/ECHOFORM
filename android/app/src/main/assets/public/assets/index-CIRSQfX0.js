@@ -51479,6 +51479,30 @@ var MapPin = createLucideIcon("map-pin", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Mic = createLucideIcon("mic", [
+	["path", {
+		d: "M12 19v3",
+		key: "npa21l"
+	}],
+	["path", {
+		d: "M19 10v2a7 7 0 0 1-14 0v-2",
+		key: "1vc78b"
+	}],
+	["rect", {
+		x: "9",
+		y: "2",
+		width: "6",
+		height: "13",
+		rx: "3",
+		key: "s6n7sd"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Pause = createLucideIcon("pause", [["rect", {
 	x: "14",
 	y: "3",
@@ -52089,10 +52113,12 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 					className: "flex flex-col items-center text-center mb-6",
 					children: [
 						/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-							className: "w-12 h-12 rounded-2xl bg-gradient-to-tr from-violet-600 via-purple-600 to-cyan-400 p-0.5 shadow-lg shadow-violet-500/30 mb-3",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-								className: "w-full h-full bg-black rounded-[14px] flex items-center justify-center",
-								children: /* @__PURE__ */ import_jsx_runtime.jsx(Radio, { className: "w-6 h-6 text-cyan-400" })
+							className: "w-16 h-16 rounded-2xl bg-[#01040B] border border-cyan-500/30 overflow-hidden shadow-lg shadow-violet-500/30 mb-3",
+							children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+								src: "/assets/echoform-e-icon.png",
+								alt: "ECHOFORM",
+								referrerPolicy: "no-referrer",
+								className: "w-full h-full object-cover"
 							})
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
@@ -52389,6 +52415,82 @@ var AuthGate = ({ initialMode = "signin", suggestedName = "", googleEmail = "", 
 		})]
 	});
 };
+// src/components/LaunchSplash.tsx
+var LaunchSplash = ({ isReady, onComplete }) => {
+	const [phase, setPhase] = import_react.useState("zyvalin");
+	const [timelineDone, setTimelineDone] = import_react.useState(false);
+	import_react.useEffect(() => {
+		if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+			setPhase("echoform");
+			const t = window.setTimeout(() => setTimelineDone(true), 700);
+			return () => window.clearTimeout(t);
+		}
+		const tTransition = window.setTimeout(() => setPhase("transition"), 1250);
+		const tEchoform = window.setTimeout(() => setPhase("echoform"), 1950);
+		const tHoldDone = window.setTimeout(() => setTimelineDone(true), 3150);
+		return () => {
+			window.clearTimeout(tTransition);
+			window.clearTimeout(tEchoform);
+			window.clearTimeout(tHoldDone);
+		};
+	}, []);
+	import_react.useEffect(() => {
+		if (!timelineDone || !isReady) return;
+		setPhase("exit");
+		const tExit = window.setTimeout(() => onComplete(), 420);
+		return () => window.clearTimeout(tExit);
+	}, [
+		timelineDone,
+		isReady,
+		onComplete
+	]);
+	const handleSkip = () => {
+		if (!isReady) return;
+		setPhase("exit");
+		window.setTimeout(() => onComplete(), 250);
+	};
+	const showZ = phase === "zyvalin";
+	const showFlash = phase === "transition";
+	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+		className: `fixed inset-0 z-[100] bg-[#010103] flex flex-col items-center justify-center p-6 overflow-hidden transition-opacity duration-400 ${phase === "exit" ? "opacity-0 pointer-events-none" : "opacity-100"}`,
+		onClick: handleSkip,
+		children: [
+			/* @__PURE__ */ import_jsx_runtime.jsx("div", { className: `absolute w-[480px] h-[480px] rounded-full blur-[120px] pointer-events-none transition-all duration-700 ${showFlash ? "bg-gradient-to-tr from-cyan-400/45 via-violet-500/40 to-fuchsia-500/45 scale-125 opacity-100" : showZ ? "bg-gradient-to-tr from-cyan-500/20 via-blue-600/15 to-fuchsia-500/20 scale-95 opacity-80" : "bg-gradient-to-tr from-cyan-400/25 via-purple-600/20 to-fuchsia-500/25 scale-105 opacity-90"}` }),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "relative w-60 h-60 sm:w-72 sm:h-72 flex items-center justify-center",
+				children: [
+					/* @__PURE__ */ import_jsx_runtime.jsx("img", {
+						src: "/assets/zyvalin-logo-full.png",
+						alt: "ZYVALIN Company Logo",
+						referrerPolicy: "no-referrer",
+						className: `absolute inset-0 w-full h-full object-contain transition-all duration-700 ease-out ${showZ ? "opacity-100 scale-100 blur-0 rotate-0" : "opacity-0 scale-115 blur-md -rotate-6 pointer-events-none"}`
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsx("div", { className: `absolute w-44 h-44 sm:w-56 sm:h-56 rounded-full border border-cyan-300/60 transition-all duration-700 pointer-events-none ${showFlash ? "scale-150 opacity-80" : "scale-75 opacity-0"}` }),
+					/* @__PURE__ */ import_jsx_runtime.jsx("img", {
+						src: "/assets/echoform-e-logo-full.png",
+						alt: "ECHOFORM — A branch of Zyvalin",
+						referrerPolicy: "no-referrer",
+						className: `absolute inset-0 w-full h-full object-contain transition-all duration-700 ease-out ${phase === "zyvalin" ? "opacity-0 scale-90 blur-md rotate-6 pointer-events-none" : phase === "echoform" || phase === "transition" || phase === "exit" ? "opacity-100 scale-100 blur-0 rotate-0" : "opacity-0"}`
+					})
+				]
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "relative z-10 mt-6 h-14 text-center flex flex-col items-center justify-start",
+				children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+					className: `block text-base sm:text-lg font-extrabold tracking-[0.28em] bg-gradient-to-r from-cyan-300 via-white to-fuchsia-300 bg-clip-text text-transparent transition-all duration-500 ${showFlash ? "opacity-40 scale-95" : "opacity-100 scale-100"}`,
+					children: showZ ? "ZYVALIN" : "ZYVALIN ECHOFORM"
+				}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+					className: "block text-[10px] uppercase font-semibold tracking-[0.22em] text-violet-300/90 mt-1.5 transition-opacity duration-500",
+					children: showZ ? "Parent Company" : !isReady && timelineDone ? "Preparing Living Experiences..." : "A Branch of Zyvalin"
+				})]
+			}),
+			isReady && phase !== "exit" && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+				className: "absolute bottom-8 text-[10px] uppercase tracking-widest text-zinc-500",
+				children: "Tap to enter"
+			})
+		]
+	});
+};
 // src/components/Navbar.tsx
 var Navbar = ({ activeTab, setActiveTab, draftCount, publicHandle, isAdmin }) => {
 	return /* @__PURE__ */ import_jsx_runtime.jsxs("header", {
@@ -52399,10 +52501,12 @@ var Navbar = ({ activeTab, setActiveTab, draftCount, publicHandle, isAdmin }) =>
 				onClick: () => setActiveTab("home"),
 				className: "flex items-center gap-2.5 group cursor-pointer focus:outline-none",
 				children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-					className: "w-9 h-9 rounded-xl bg-gradient-to-tr from-violet-600 via-purple-600 to-cyan-400 p-0.5 shadow-lg shadow-violet-500/25 group-hover:scale-105 transition-transform",
-					children: /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: "w-full h-full bg-black rounded-[10px] flex items-center justify-center",
-						children: /* @__PURE__ */ import_jsx_runtime.jsx(Radio, { className: "w-5 h-5 text-cyan-400 animate-pulse" })
+					className: "w-10 h-10 rounded-xl bg-[#01040B] border border-cyan-500/30 overflow-hidden shadow-lg shadow-violet-500/25 group-hover:scale-105 transition-transform shrink-0",
+					children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+						src: "/assets/echoform-e-icon.png",
+						alt: "ECHOFORM Logo",
+						referrerPolicy: "no-referrer",
+						className: "w-full h-full object-cover"
 					})
 				}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					className: "flex flex-col text-left",
@@ -53092,6 +53196,67 @@ var Library = ({ capsules, onSelectCapsule, onEditCapsule, onDeleteCapsule, onIm
 		})]
 	});
 };
+// src/services/permissions.ts
+var STORAGE_KEY = "echoform_permissions_v1";
+var DEFAULT_PERMISSIONS = {
+	camera: "prompt",
+	microphone: "prompt",
+	geolocation: "prompt"
+};
+function getSavedPermissions() {
+	try {
+		const raw = localStorage.getItem(STORAGE_KEY);
+		if (!raw) return { ...DEFAULT_PERMISSIONS };
+		const parsed = JSON.parse(raw);
+		const norm = (val) => val === "granted" || val === "denied" ? val : "prompt";
+		return {
+			camera: norm(parsed.camera),
+			microphone: norm(parsed.microphone),
+			geolocation: norm(parsed.geolocation)
+		};
+	} catch {
+		return { ...DEFAULT_PERMISSIONS };
+	}
+}
+function savePermissionState(key, state) {
+	const next = {
+		...getSavedPermissions(),
+		[key]: state
+	};
+	try {
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+	} catch {}
+	return next;
+}
+function resetSavedPermissions() {
+	try {
+		localStorage.removeItem(STORAGE_KEY);
+	} catch {}
+	return { ...DEFAULT_PERMISSIONS };
+}
+/**
+* Syncs stored permission states with the browser/WebView Permissions API when available,
+* so permissions granted once are remembered seamlessly without re-prompting.
+*/
+async function syncPermissionsWithBrowser() {
+	const current = getSavedPermissions();
+	if (typeof navigator === "undefined" || !("permissions" in navigator)) return current;
+	const next = { ...current };
+	await Promise.all([
+		"camera",
+		"microphone",
+		"geolocation"
+	].map(async (key) => {
+		try {
+			const status = await navigator.permissions.query({ name: key });
+			if (status.state === "granted" || status.state === "denied") next[key] = status.state;
+		} catch {}
+	}));
+	try {
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+	} catch {}
+	return next;
+}
 // src/components/Capture.tsx
 var Capture = ({ onSaveDraft, setActiveTab, onEditInBuilder, creatorHandle, creatorAvatar }) => {
 	const [title, setTitle] = import_react.useState("New Living Experience");
@@ -53104,14 +53269,24 @@ var Capture = ({ onSaveDraft, setActiveTab, onEditInBuilder, creatorHandle, crea
 	const [locationStatus, setLocationStatus] = import_react.useState("idle");
 	const [videoQuality, setVideoQuality] = import_react.useState("1080p");
 	const [audioQuality, setAudioQuality] = import_react.useState("spatial");
-	const [useCamera, setUseCamera] = import_react.useState(true);
+	const [useCamera, setUseCamera] = import_react.useState(() => {
+		const saved = getSavedPermissions();
+		return saved.camera !== "denied" && saved.microphone !== "denied";
+	});
 	const videoRef = import_react.useRef(null);
 	const mediaRecorderRef = import_react.useRef(null);
 	const streamRef = import_react.useRef(null);
 	const chunksRef = import_react.useRef([]);
 	const timerRef = import_react.useRef(null);
 	import_react.useEffect(() => {
+		let active = true;
 		async function initCamera() {
+			const synced = await syncPermissionsWithBrowser();
+			if (!active) return;
+			if (synced.camera === "denied" || synced.microphone === "denied") {
+				setUseCamera(false);
+				return;
+			}
 			try {
 				const stream = await navigator.mediaDevices.getUserMedia({
 					video: {
@@ -53120,28 +53295,42 @@ var Capture = ({ onSaveDraft, setActiveTab, onEditInBuilder, creatorHandle, crea
 					},
 					audio: true
 				});
+				if (!active) {
+					stream.getTracks().forEach((t) => t.stop());
+					return;
+				}
+				savePermissionState("camera", "granted");
+				savePermissionState("microphone", "granted");
 				streamRef.current = stream;
 				if (videoRef.current) videoRef.current.srcObject = stream;
 			} catch (err) {
-				console.warn("Camera access unavailable or denied, falling back to simulated capture mode:", err);
+				const errName = err instanceof Error ? err.name : "";
+				if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+					savePermissionState("camera", "denied");
+					savePermissionState("microphone", "denied");
+				}
+				console.warn("Camera access unavailable or denied, falling back to upload mode:", err);
 				setUseCamera(false);
 			}
 		}
 		if (useCamera) initCamera();
 		return () => {
+			active = false;
 			if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
 		};
 	}, [useCamera]);
 	const requestLocation = () => {
 		setLocationStatus("fetching");
 		if ("geolocation" in navigator) navigator.geolocation.getCurrentPosition((pos) => {
+			savePermissionState("geolocation", "granted");
 			setLocation({
 				lat: pos.coords.latitude,
 				lng: pos.coords.longitude,
 				name: "Current Field Position"
 			});
 			setLocationStatus("success");
-		}, () => {
+		}, (err) => {
+			if (err.code === err.PERMISSION_DENIED) savePermissionState("geolocation", "denied");
 			setLocationStatus("denied");
 			setLocation({
 				lat: 35.6762,
@@ -53151,6 +53340,9 @@ var Capture = ({ onSaveDraft, setActiveTab, onEditInBuilder, creatorHandle, crea
 		}, { timeout: 5e3 });
 		else setLocationStatus("denied");
 	};
+	import_react.useEffect(() => {
+		if (getSavedPermissions().geolocation === "granted") requestLocation();
+	}, []);
 	const generateVideoThumbnail = (videoUrl) => {
 		return new Promise((resolve) => {
 			const fallback = "https://images.unsplash.com/photo-1503899036084-c55cdd92da26?w=800&auto=format&fit=crop&q=80";
@@ -55056,6 +55248,15 @@ var AccountsAdmin = () => {
 var Settings = ({ settings, onUpdateSettings, onClearStorage }) => {
 	const [currentSettings, setCurrentSettings] = import_react.useState(settings);
 	const [savedNotice, setSavedNotice] = import_react.useState(false);
+	const [savedPermissions, setSavedPermissions] = import_react.useState(() => getSavedPermissions());
+	import_react.useEffect(() => {
+		syncPermissionsWithBrowser().then((synced) => setSavedPermissions(synced));
+	}, []);
+	const handleResetPermissions = () => {
+		setSavedPermissions(resetSavedPermissions());
+		setSavedNotice(true);
+		setTimeout(() => setSavedNotice(false), 2e3);
+	};
 	const handleChange = (key, value) => {
 		const updated = {
 			...currentSettings,
@@ -55072,20 +55273,31 @@ var Settings = ({ settings, onUpdateSettings, onClearStorage }) => {
 			className: "max-w-4xl mx-auto",
 			children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 				className: "flex items-center justify-between mb-8",
-				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
-					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-medium mb-3",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsx(Settings$1, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "System Preferences" })]
-					}),
-					/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
-						className: "text-3xl font-extrabold tracking-tight text-white",
-						children: "Platform Settings"
-					}),
-					/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-						className: "text-xs text-zinc-400 mt-1",
-						children: "Configure capture quality, spatial audio, permissions, and storage"
-					})
-				] }), savedNotice && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex items-center gap-4",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+						className: "w-14 h-14 rounded-2xl bg-[#01040B] border border-cyan-500/30 overflow-hidden shadow-lg shadow-violet-500/25 shrink-0",
+						children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+							src: "/assets/echoform-e-icon.png",
+							alt: "ECHOFORM Symbol",
+							referrerPolicy: "no-referrer",
+							className: "w-full h-full object-cover"
+						})
+					}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-medium mb-2",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Settings$1, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "System Preferences" })]
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+							className: "text-3xl font-extrabold tracking-tight text-white",
+							children: "Platform Settings"
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xs text-zinc-400 mt-1",
+							children: "Configure capture quality, spatial audio, permissions, and storage"
+						})
+					] })]
+				}), savedNotice && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					className: "flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs animate-in fade-in",
 					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Settings Saved" })]
 				})]
@@ -55196,6 +55408,52 @@ var Settings = ({ settings, onUpdateSettings, onClearStorage }) => {
 										onChange: (e) => handleChange("accessibilityHighContrast", e.target.checked),
 										className: "w-4 h-4 accent-violet-600 rounded cursor-pointer"
 									})]
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "pt-4 mt-2 border-t border-white/10",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "flex items-center justify-between mb-3",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: "text-xs font-semibold text-white block",
+											children: "Remembered Device Permissions"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: "text-[11px] text-zinc-400",
+											children: "Once accepted, the app reuses your choice automatically without re-asking"
+										})] }), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+											type: "button",
+											onClick: handleResetPermissions,
+											className: "flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] font-medium text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx(RefreshCw, { className: "w-3 h-3" }), "Reset"]
+										})]
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+										className: "grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs",
+										children: [
+											{
+												label: "Camera",
+												icon: Camera,
+												state: savedPermissions.camera
+											},
+											{
+												label: "Microphone",
+												icon: Mic,
+												state: savedPermissions.microphone
+											},
+											{
+												label: "Location",
+												icon: MapPin,
+												state: savedPermissions.geolocation
+											}
+										].map(({ label, icon: Icon, state }) => /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+											className: "flex items-center justify-between bg-black/40 border border-white/5 rounded-xl px-3.5 py-2.5",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+												className: "flex items-center gap-2 text-zinc-300",
+												children: [/* @__PURE__ */ import_jsx_runtime.jsx(Icon, { className: "w-3.5 h-3.5 text-cyan-400" }), label]
+											}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+												className: `text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full border ${state === "granted" ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300" : state === "denied" ? "bg-red-500/15 border-red-500/30 text-red-300" : "bg-zinc-800 border-white/10 text-zinc-400"}`,
+												children: state === "granted" ? "Granted" : state === "denied" ? "Blocked" : "Auto"
+											})]
+										}, label))
+									})]
 								})
 							]
 						})]
@@ -55215,6 +55473,55 @@ var Settings = ({ settings, onUpdateSettings, onClearStorage }) => {
 							className: "flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs font-semibold text-red-400 hover:bg-red-500/20 transition-colors cursor-pointer",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "w-4 h-4" }), "Clear Local Storage"]
 						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "bg-[#010103] border border-white/10 rounded-3xl p-6 sm:p-8 relative overflow-hidden",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", { className: "absolute -top-12 right-0 w-72 h-72 bg-gradient-to-bl from-fuchsia-600/15 via-violet-600/10 to-cyan-500/10 blur-3xl pointer-events-none" }), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "relative z-10 flex flex-col sm:flex-row items-center gap-6",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								className: "w-28 h-28 rounded-2xl overflow-hidden bg-[#010103] shrink-0 border border-white/10 shadow-xl shadow-violet-600/20",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+									src: "/assets/echoform-e-logo-full.png",
+									alt: "ECHOFORM — A branch of Zyvalin",
+									referrerPolicy: "no-referrer",
+									className: "w-full h-full object-contain"
+								})
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex-1 text-center sm:text-left",
+								children: [
+									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "flex items-center justify-center sm:justify-start gap-2.5 mb-1",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("img", {
+											src: "/assets/echoform-e-icon.png",
+											alt: "ECHOFORM E",
+											referrerPolicy: "no-referrer",
+											className: "w-6 h-6 rounded-md object-cover border border-cyan-500/30"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("h3", {
+											className: "text-lg font-extrabold tracking-wider bg-gradient-to-r from-cyan-300 via-white to-fuchsia-300 bg-clip-text text-transparent",
+											children: "About ZYVALIN ECHOFORM"
+										})]
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+										className: "text-[11px] uppercase tracking-widest text-violet-400 font-semibold mb-2",
+										children: "A Branch of ZYVALIN"
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+										className: "text-xs text-zinc-400 leading-relaxed max-w-xl mb-4",
+										children: "Capture real-life experiences with video, spatial audio, and interactive markers — preserved as living experience capsules you can revisit anytime."
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "flex flex-wrap items-center justify-center sm:justify-start gap-2 text-[11px]",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: "px-3 py-1 rounded-full bg-white/5 border border-white/10 text-zinc-300",
+											children: "Version 1.0.0"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: "px-3 py-1 rounded-full bg-white/5 border border-white/10 text-cyan-300 font-mono",
+											children: "com.zyvalin.echoform"
+										})]
+									})
+								]
+							})]
+						})]
 					})
 				]
 			})]
@@ -55229,6 +55536,7 @@ function App() {
 	const [userProfile, setUserProfile] = import_react.useState(null);
 	const [isAdmin, setIsAdmin] = import_react.useState(false);
 	const [authReady, setAuthReady] = import_react.useState(false);
+	const [splashDone, setSplashDone] = import_react.useState(false);
 	const [googleSetup, setGoogleSetup] = import_react.useState(null);
 	const [appSettings, setAppSettings] = import_react.useState({
 		videoQuality: "1080p",
@@ -55343,18 +55651,9 @@ function App() {
 		setActiveTab("home");
 	};
 	const draftCount = capsules.filter((c) => c.isDraft).length;
-	if (isLoading || !authReady) return /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-		className: "min-h-screen bg-[#07090e] text-white flex items-center justify-center",
-		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-			className: "flex flex-col items-center gap-4",
-			children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-				className: "w-12 h-12 rounded-2xl bg-gradient-to-tr from-violet-600 to-cyan-400 p-0.5 animate-pulse",
-				children: /* @__PURE__ */ import_jsx_runtime.jsx("div", { className: "w-full h-full bg-black rounded-[14px]" })
-			}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-				className: "text-xs uppercase font-bold tracking-widest text-violet-400",
-				children: "Loading ZYVALIN ECHOFORM..."
-			})]
-		})
+	if (!splashDone) return /* @__PURE__ */ import_jsx_runtime.jsx(LaunchSplash, {
+		isReady: !isLoading && authReady,
+		onComplete: () => setSplashDone(true)
 	});
 	if (!userProfile) return /* @__PURE__ */ import_jsx_runtime.jsx(AuthGate, {
 		initialMode: googleSetup ? "google_setup" : "signin",
